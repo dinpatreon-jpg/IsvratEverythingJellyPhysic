@@ -3084,9 +3084,6 @@ internal sealed class SbContactSolid
 				prevN[3 * num196] = bestN[3 * num196];
 				prevN[3 * num196 + 1] = bestN[3 * num196 + 1];
 				prevN[3 * num196 + 2] = bestN[3 * num196 + 2];
-				if (bestGap[num196] < num99 && num196 < num)
-				{
-				}
 			}
 		}
 		nPair = num187;
@@ -8409,15 +8406,6 @@ internal sealed class SbContactSolid
 		}
 		double num2 = WrapAdhM * units1;
 		bool result = false;
-		for (int m = 0; m < n; m++)
-		{
-			if (wrEng[m] > 0f)
-			{
-			}
-			if (wrGapO[m] < 0.0 && wrGapO[m] > 0.0 - num2)
-			{
-			}
-		}
 		for (int num3 = 0; num3 < n; num3++)
 		{
 			double num4 = 0.0 - wrGapO[num3];

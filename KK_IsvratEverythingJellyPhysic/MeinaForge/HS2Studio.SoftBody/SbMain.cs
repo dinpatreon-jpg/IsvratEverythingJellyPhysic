@@ -266,6 +266,29 @@ public class SbMain : MonoBehaviour
 		}
 	}
 
+	/// <summary>Set once Awake initialized everything: Start then hooks
+	/// ClothingHelper's shadow proxy.</summary>
+	private bool _renderSyncDue;
+
+	/// <summary>After every plugin's Awake, so ClothingHelper is found
+	/// whichever loads first.</summary>
+	private void Start()
+	{
+		if (!_renderSyncDue)
+		{
+			return;
+		}
+		_renderSyncDue = false;
+		try
+		{
+			SbRenderSync.Init(Harmony);
+		}
+		catch (Exception ex)
+		{
+			Log.LogInfo("[SoftBody] ClothingHelper shadow sync unavailable: " + ex.Message);
+		}
+	}
+
 	private void Awake()
 	{
 		Log = _bootLog;
@@ -430,7 +453,7 @@ public class SbMain : MonoBehaviour
 			SbWorkers.Ensure(CfgWorkerThreads.Value);
 			SbUI.Init();
 			SbRig.InitHarmony(Harmony);
-			SbRenderSync.Init(Harmony);
+			_renderSyncDue = true;
 			SbStudioReload.Init(Harmony);
 			SbFrameEnd.Ensure();
 			Log.LogInfo("[SoftBody] Initialized (" + VersionLabel + "). Enabled=" + GloballyEnabled + " Layer(soft/contact)=(reserved at the first character build)");

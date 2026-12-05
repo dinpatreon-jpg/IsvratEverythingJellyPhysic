@@ -2729,7 +2729,70 @@ public float DbgAngle, DbgStraight, DbgJitter;
         internal static void Record(List<ConfigEntryBase> entries)
         {
             foreach (var e in entries)
-                if (e != null) _sceneSet[e] = e.BoxedValue;
+            {
+                if (e == null) continue;
+                _sceneSet[e] = e.BoxedValue;
+                if (e.ConfigFile != null && _watched.Add(e.ConfigFile))
+                    e.ConfigFile.SettingChanged += AfterSave;
+            }
+        }
+
+        private static readonly HashSet<ConfigFile> _watched = new HashSet<ConfigFile>();
+        private static bool _writingOwn;
+
+        /// <summary>BepInEx saves the current value of every entry of a file
+        /// when any one of them changes - with a scene open, the scene's
+        /// values too, which would make them the user's own for good. Right
+        /// after such a save the file is written again with the user's own
+        /// values in their place.</summary>
+        private static void AfterSave(object sender, SettingChangedEventArgs e)
+        {
+            if (_writingOwn || _own.Count == 0 || e == null || e.ChangedSetting == null) return;
+            ConfigFile file = e.ChangedSetting.ConfigFile;
+            if (file == null || !file.SaveOnConfigSet) return; // nothing was written
+            WriteOwn(file);
+        }
+
+        private static void WriteOwn(ConfigFile file)
+        {
+            var swapped = new List<KeyValuePair<ConfigEntryBase, object>>();
+            _writingOwn = true;
+            try
+            {
+                foreach (var kv in _own)
+                {
+                    var entry = kv.Key;
+                    object set;
+                    if (entry.ConfigFile != file || !_sceneSet.TryGetValue(entry, out set)
+                        || !Equals(entry.BoxedValue, set) || Equals(set, kv.Value)) continue;
+                    if (SetSilently(entry, kv.Value)) swapped.Add(new KeyValuePair<ConfigEntryBase, object>(entry, set));
+                }
+                if (swapped.Count > 0) file.Save();
+            }
+            catch (Exception ex)
+            {
+                BellyThighPhysicsPlugin.Diag("own settings not written: " + ex.Message);
+            }
+            finally
+            {
+                foreach (var s in swapped) SetSilently(s.Key, s.Value);
+                _writingOwn = false;
+            }
+        }
+
+        /// <summary>Sets an entry's value without its change event (nothing
+        /// reacts, nothing is saved): only around WriteOwn's save.</summary>
+        private static bool SetSilently(ConfigEntryBase entry, object value)
+        {
+            try
+            {
+                var field = entry.GetType().GetField("_typedValue",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                if (field == null || value == null || !field.FieldType.IsInstanceOfType(value)) return false;
+                field.SetValue(entry, value);
+                return true;
+            }
+            catch { return false; }
         }
 
         /// <summary>Runs an import without writing the config files: the
@@ -4595,16 +4658,16 @@ public float DbgAngle, DbgStraight, DbgJitter;
                 ? Quaternion.Slerp(Quaternion.identity, full, Mathf.Clamp01(angle / rawAngle))
                 : Quaternion.identity;
 
-            // Limb roots drawn 30 % wider, fingers twice as wide (see
-            // SwingDrawGain). Applied to the finished, already
-            // soft-saturated swing - not to the measured angle before the limit,
-            // which would slam joints into the clamp - so it stays
-            // smooth and exact. A rotation about one axis composes
-            // additively: q * q^0.3 = q^1.3.
+            // The joint's draw gain (SwingDrawGain: hips wider, shoulders
+            // narrower, fingers twice as wide). Applied to the finished,
+            // already soft-saturated swing - not to the measured angle before
+            // the limit, which would slam joints into the clamp - so it stays
+            // smooth and exact: q^gain about the swing's own axis. Unclamped,
+            // since Slerp clamps its factor to 0..1.
             float drawGain = JellyTissue.SwingDrawGain(gi);
             if (drawGain != 1f)
             {
-                worldSwing = worldSwing * Quaternion.Slerp(Quaternion.identity, worldSwing, drawGain - 1f);
+                worldSwing = Quaternion.SlerpUnclamped(Quaternion.identity, worldSwing, drawGain);
                 angle *= drawGain;
             }
 

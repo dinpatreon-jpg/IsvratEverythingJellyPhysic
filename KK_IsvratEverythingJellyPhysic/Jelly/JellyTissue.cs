@@ -250,15 +250,17 @@ namespace KK_BellyThighPhysics
             return false;
         }
 
-        /// <summary>Multiplier on the finished swing of a joint: the limb
-        /// roots +30 %, fingers x2 (short, quick bones lag little, and at x1
-        /// their sway does not show). Raising the amount and cap instead
-        /// would not scale evenly: the lag grows faster than the amount.</summary>
+        /// <summary>Multiplier on the finished swing of a joint: hips +30 %,
+        /// shoulders 0.65 (it carries the whole arm), fingers x2 (short,
+        /// quick bones lag little, and at x1 their sway does not show).
+        /// Changing the amount and cap instead would not scale evenly: the
+        /// lag grows faster than the amount.</summary>
         internal static float SwingDrawGain(int g)
         {
             switch ((JiggleGroup)g)
             {
-                case JiggleGroup.Shoulder: case JiggleGroup.Hips: return 1.3f;
+                case JiggleGroup.Hips: return 1.3f;
+                case JiggleGroup.Shoulder: return 0.65f;
                 case JiggleGroup.Fingers: return 2f;
                 default: return 1f;
             }
@@ -384,8 +386,8 @@ namespace KK_BellyThighPhysics
             // half - at a quarter they did not show.
             if ((JiggleGroup)g == JiggleGroup.Lips) return 0.5f;
             if (IsFace(g)) return 0.25f;
-            // Belly (the navel bone): 0.35.
-            if ((JiggleGroup)g == JiggleGroup.Belly) return 0.35f;
+            // Belly (the navel bone): 0.7.
+            if ((JiggleGroup)g == JiggleGroup.Belly) return 0.7f;
             // Neck: 60 % less.
             if ((JiggleGroup)g == JiggleGroup.Neck) return 0.4f;
             // Breast: 0.288 of its spring.
@@ -396,6 +398,8 @@ namespace KK_BellyThighPhysics
             // with its short ring, it hardly moved at all. Back: a third.
             if ((JiggleGroup)g == JiggleGroup.Pelvis) return 0.6f;
             if ((JiggleGroup)g == JiggleGroup.Back) return 1f / 3f;
+            // Shoulder flesh (cf_s_shoulder02): half, like its joint swing.
+            if ((JiggleGroup)g == JiggleGroup.Shoulder) return 0.5f;
             return 1f;
         }
 
@@ -648,8 +652,8 @@ internal static SbGroupSettings Profile(int g, int level)
             // +20 % on every level; the belly stays at the base amount.
             // Face: 30 % and 20 % less here, then a quarter of what is left
             // drawn (OffsetDrawGain). Breasts on bones: 30 %, 20 % and twice
-            // another 30 % less. (Shoulders and hips get their
-            // +30 % on the drawn swing: SwingDrawGain.)
+            // another 30 % less. (Hips get +30 %, shoulders 0.65, on the
+            // drawn swing: SwingDrawGain.)
             float boost = (JiggleGroup)g == JiggleGroup.Belly ? 1f
                 : (JiggleGroup)g == JiggleGroup.Breast ? 1.2f * 0.7f * 0.8f * 0.7f * 0.7f
                 : face ? 1.2f * 0.7f * 0.8f

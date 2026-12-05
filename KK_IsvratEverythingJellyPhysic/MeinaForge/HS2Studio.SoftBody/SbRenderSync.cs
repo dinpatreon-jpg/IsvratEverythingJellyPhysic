@@ -12,7 +12,7 @@ internal static class SbRenderSync
 
 	internal static void Init(Harmony harmony)
 	{
-		Type type = AccessTools.TypeByName("ClothingHelper.BodyShadowProxy");
+		Type type = FindProxyType();
 		if (type != null && AccessTools.Field(type, "_bodySmr") != null && AccessTools.Field(type, "_proxySmr") != null)
 		{
 			MethodInfo methodInfo = AccessTools.Method(type, "Init");
@@ -27,6 +27,26 @@ internal static class SbRenderSync
 				SbMain.Log.LogInfo("[SoftBody] ClothingHelper shadow geometry synchronization enabled");
 			}
 		}
+	}
+
+	/// <summary>ClothingHelper's proxy type, by name, in the assemblies of
+	/// the loaded BepInEx plugins. Not a scan of every type of every
+	/// assembly: that makes HarmonyX log warnings about unrelated ones.</summary>
+	private static Type FindProxyType()
+	{
+		foreach (BepInEx.PluginInfo info in BepInEx.Bootstrap.Chainloader.PluginInfos.Values)
+		{
+			if (info == null || info.Instance == null)
+			{
+				continue;
+			}
+			Type type = info.Instance.GetType().Assembly.GetType("ClothingHelper.BodyShadowProxy", throwOnError: false);
+			if (type != null)
+			{
+				return type;
+			}
+		}
+		return null;
 	}
 
 	private static void AfterUpdate(SkinnedMeshRenderer ____bodySmr, SkinnedMeshRenderer ____proxySmr)

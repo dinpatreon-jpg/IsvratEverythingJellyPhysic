@@ -186,6 +186,18 @@ gains `OffsetDrawGain` / `SideDrawGain` (sideways 1.2) /
 caps at `MaxOffset` x `GroupMaxScale` (thigh 1.3). `cf_s_thigh03_L/R`
 ride the thigh at 30 % (`CarryDefs`).
 
+**Joint swings** (`BellyThighPhysicsController`, `JellyTissue`): capped in
+degrees (`SwingCap`), then drawn with `SwingDrawGain` (hips 1.3, shoulders
+0.65, fingers 2) as q^gain about the swing's own axis
+(`Quaternion.SlerpUnclamped`); the shoulder flesh (`cf_s_shoulder02`) has
+`OffsetDrawGain` 0.5.
+
+**ClothingHelper.** `SbRenderSync` keeps ClothingHelper's shadow proxy in
+step with a deformed body. It is hooked in `SbMain.Start` (after every
+plugin's Awake), and the proxy type is looked up only in the loaded
+plugins' assemblies - not by `AccessTools.TypeByName`, whose scan of every
+assembly makes HarmonyX log warnings about unrelated ones.
+
 **A frame, bone engine** (`Jelly/`):
 
 1. `BellyThighPhysicsController` (one per character) holds the zones, their
@@ -277,8 +289,13 @@ only (`SbSelfTest.OutFile`).
 in a scene (`JellySceneController`, key `g`) hold only while that scene is
 open: `JellySceneSettings` notes the user's own values before a scene sets
 them, sets them without saving the config, and puts the user's values back
-on Clear, on a scene without them, and on quit. Import (merge) is skipped;
-the master switch is never taken from a scene.
+on Clear, on a scene without them, and on quit. BepInEx saves every entry's
+current value whenever any entry of a file changes, so right after such a
+save (`SettingChanged`) `JellySceneSettings.WriteOwn` writes the file again
+with the user's values swapped in silently (`SetSilently`, the entry's
+private `_typedValue`, no change event) - a scene's values never reach the
+config file. Import (merge) is skipped; the master switch is never taken
+from a scene.
 
 **Shared meshes.** The mesh engine writes only its own copy of a mesh
 (`SbSoft.ResolveWritableMesh`): never the shared asset it was captured from,

@@ -317,9 +317,10 @@ Extra sliders of the mesh butt and thighs:
 
 Some zones are always drawn smaller than their spring moves, so they read as
 flesh and not as a moving part: the face at 25 % (the lips - mouth corners
-and lip edges - at 50 %), the belly at 35 %, the neck at 40 %, breasts on
+and lip edges - at 50 %), the belly at 70 %, the neck at 40 %, breasts on
 bones at 28.8 % with their side to side motion at another 40 % of that, the
-back at 33 %, the pelvis (the lower belly as it reads on screen) at 60 %.
+back at 33 %, the pelvis (the lower belly as it reads on screen) at 60 %,
+the shoulder flesh at 50 %.
 Breasts on the mesh move at 30 % of their simulated motion (hands pressing
 them are not affected). Thighs are drawn larger: bones at 156 %, the mesh
 thigh's share of the lattice motion x1.56, the butt part unchanged. Their
@@ -330,7 +331,7 @@ softly instead of being cut flat. The knee end of the thigh's bones rides
 along with only 30 % of the thigh's motion - the knee and the calf have
 their own springs. So under strong shaking the thigh bends in a soft curve,
 keeps its thickness and does not break at the knee. Fingers swing twice as
-wide as their spring. **Strength** works on top of it.
+wide as their spring, hips 1.3 times, shoulders at 65 %. **Strength** works on top of it.
 
 The thigh moves less front to back and more to the sides, in its own
 directions: front is where the face looks in the T-pose, the sides are the
@@ -473,8 +474,9 @@ of all characters cost together - switch the speed and watch it change.
   bodies press** sliders) and the bone engine's advanced settings
   (Max offset, gravity, axis limits, colliders). A scene's values hold only
   while that scene is open: your own come back when the scene is cleared,
-  when a scene without them loads, and when the game closes (the config
-  keeps yours). Importing a scene leaves them as they are, and a scene never
+  when a scene without them loads, and when the game closes. The config
+  keeps yours all the time, also when another setting is saved while the
+  scene is open. Importing a scene leaves them as they are, and a scene never
   switches the bone engine off.
 - **In the config**: the performance speed, the window's size and
   *Strength up to*, the log switch and the Clothes page's **Through the

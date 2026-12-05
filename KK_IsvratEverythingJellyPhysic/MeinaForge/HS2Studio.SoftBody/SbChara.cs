@@ -3452,9 +3452,6 @@ internal sealed class SbChara : CharaCustomFunctionController
 		{
 			Mune.ContactPar.Objects = (Mune.ContactObjects ? 1f : 0f);
 		}
-		if (MuneUnit != null && (SbVolume.ObjectPressing(MuneUnit.LeftRegion) || SbVolume.ObjectPressing(MuneUnit.RightRegion)))
-		{
-		}
 		int all = 0;
 		if (SbMain.MeshContact)
 		{

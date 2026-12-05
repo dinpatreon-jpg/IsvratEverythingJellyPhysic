@@ -1662,20 +1662,6 @@ internal class SbVolume
 		return U(p) * Frame.Units;
 	}
 
-	internal static bool ObjectPressing(SbSkinRegion rg)
-	{
-		if (rg == null)
-		{
-			return false;
-		}
-		SbContactSoft sbContactSoft = ((rg.SkinNormalShell ?? rg.Shell)?.Volume)?.cSoft;
-		if (sbContactSoft != null)
-		{
-			return sbContactSoft.ObjectPoints > 0;
-		}
-		return false;
-	}
-
 	internal void ContactPose(Vector3 origin, Quaternion rotation, Vector3 lastOrigin, Quaternion lastRotation, bool lastValid)
 	{
 		cPoseO = origin;
@@ -5818,12 +5804,6 @@ internal class SbVolume
 		}
 		int num5 = cPlNow - 1;
 		float num6 = Mathf.Min(Mathf.Max(0f, dt), 0.1f);
-		for (int k = 0; k < cPlStamp.Length; k++)
-		{
-			if (cPlStamp[k] == num5)
-			{
-			}
-		}
 		for (int l = 0; l < n; l++)
 		{
 			float num7 = float.MinValue;

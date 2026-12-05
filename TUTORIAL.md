@@ -292,8 +292,8 @@ Save the scene as usual: everything is stored in it.
 - **In the scene**: the extras (contact, clothes switches, Clothes reach,
   the contact sliders). They hold only
   while that scene is open: your own settings come back when the scene is
-  cleared, when a scene without them loads, and when the game closes.
-  Importing a scene doesn't change them.
+  cleared, when a scene without them loads, and when the game closes; the
+  config file keeps yours all along. Importing a scene doesn't change them.
 - **In the config** (`BepInEx\config\isvrat.kk.isvrateverythingjellyphysic.cfg`):
   the performance speed, the window's size and the Clothes page's **Through
   the body**. Change a `.cfg` only while the game is closed.
