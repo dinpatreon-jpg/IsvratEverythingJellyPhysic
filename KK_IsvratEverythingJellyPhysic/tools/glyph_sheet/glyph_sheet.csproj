@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Renders every pictogram of the window (IejGlyphs.cs, the same file the
+    plugin compiles) without Studio:
+      dotnet run -c Release glyphs.bin   (writes the raw glyph masks)
+      python sheet.py glyphs.bin sheet.png
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RollForward>Major</RollForward>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\MeinaForge\HS2Studio.SoftBody\IejGlyphs.cs" />
+  </ItemGroup>
+</Project>

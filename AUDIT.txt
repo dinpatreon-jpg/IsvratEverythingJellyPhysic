@@ -1,0 +1,63 @@
+Audit of IsvratEverythingJellyPhysic.dll (IsvratEverythingJellyPhysic 1.0.0.0)
+
+Referenced assemblies:
+  mscorlib 2.0.0.0
+  System.Core 3.5.0.0
+  UnityEngine 0.0.0.0
+  0Harmony 2.9.0.0
+  BepInEx 5.4.23.5
+  Assembly-CSharp 0.0.0.0
+  System 2.0.0.0
+  KKAPI 1.48.1.0
+  ExtensibleSaveFormat 21.1.4.1
+  UnityEngine.UI 1.0.0.0
+
+Native code:
+  module references (P/Invoke targets): 0
+  P/Invoke methods: 0
+  embedded resources: 0
+
+Antivirus-sensitive features:
+  unsafe code / skip verification, unmanaged memory, pinned pointers, native delegates, file time stamping: 0
+  file details (company, description, copyright): present
+
+Namespaces used from other assemblies:
+    [Assembly-CSharp]
+    [mscorlib]
+  BepInEx  [BepInEx]
+  BepInEx.Bootstrap  [BepInEx]
+  BepInEx.Configuration  [BepInEx]
+  BepInEx.Logging  [BepInEx]
+  ExtensibleSaveFormat  [ExtensibleSaveFormat]
+  HarmonyLib  [0Harmony]
+  KKAPI  [KKAPI]
+  KKAPI.Chara  [KKAPI]
+  KKAPI.Studio  [KKAPI]
+  KKAPI.Studio.SaveLoad  [KKAPI]
+  KKAPI.Utilities  [KKAPI]
+  Manager  [Assembly-CSharp]
+  Studio  [Assembly-CSharp]
+  System  [mscorlib]
+  System  [System.Core]
+  System.Collections  [mscorlib]
+  System.Collections.Generic  [mscorlib]
+  System.Collections.Generic  [System.Core]
+  System.Collections.Generic  [System]
+  System.Diagnostics  [mscorlib]
+  System.Diagnostics  [System]
+  System.Globalization  [mscorlib]
+  System.IO  [mscorlib]
+  System.Reflection  [mscorlib]
+  System.Resources  [mscorlib]
+  System.Runtime.CompilerServices  [mscorlib]
+  System.Text  [mscorlib]
+  System.Threading  [mscorlib]
+  UnityEngine  [UnityEngine]
+  UnityEngine.Events  [UnityEngine]
+  UnityEngine.EventSystems  [UnityEngine.UI]
+  UnityEngine.Rendering  [UnityEngine]
+  UnityEngine.SceneManagement  [UnityEngine]
+
+Checked and absent: System.Net, System.Web, System.IO.Pipes, System.Reflection.Emit, System.CodeDom, Microsoft.CSharp, Microsoft.Win32, UnityEngine.Networking, System.Runtime.Remoting, System.ServiceModel, System.Management, UnityEngine.WWW, UnityEngine.WWWForm, System.Diagnostics.Process, System.Diagnostics.ProcessStartInfo, System.AppDomain, System.Uri, System.Runtime.InteropServices.DllImportAttribute, Assembly.Load*, Type.GetType(string), Activator.CreateInstance(string), Marshal function pointers, Application.OpenURL, P/Invoke, embedded resources.
+
+RESULT: clean

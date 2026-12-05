@@ -1,0 +1,80 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    IsvratEverythingJellyPhysic: mesh SoftBody (window, tissue lattice)
+    + 27 bone zones, in one plugin, C# only (release 1.0: no native DLL).
+    Guide: ..\ISVRATEVERYTHINGJELLYPHYSIC.md
+    MeinaForge/  - window + mesh SoftBody sources (folder and namespace keep
+                   their historic name; nothing user-visible uses it)
+    Jelly/       - bone-zone engine
+  -->
+  <PropertyGroup>
+    <TargetFramework>net35</TargetFramework>
+    <AssemblyName>IsvratEverythingJellyPhysic</AssemblyName>
+    <RootNamespace>MeinaForge</RootNamespace>
+    <LangVersion>11.0</LangVersion>
+    <!-- No unsafe code: with it the compiler marks the DLL as asking to skip
+         .NET verification (SecurityPermission SkipVerification +
+         UnverifiableCode), which antivirus heuristics read as suspicious. -->
+    <AllowUnsafeBlocks>False</AllowUnsafeBlocks>
+    <Version>1.0.0</Version>
+    <!-- File details shown in Properties > Details; a DLL without them looks
+         anonymous to antivirus reputation checks. -->
+    <Company>Isvrat</Company>
+    <Authors>Isvrat</Authors>
+    <Product>IsvratEverythingJellyPhysic</Product>
+    <AssemblyTitle>IsvratEverythingJellyPhysic - soft body physics for Koikatsu Studio</AssemblyTitle>
+    <Description>BepInEx 5 plugin for Koikatsu Studio: soft body physics for breasts, butt, thighs, calves, arms and 27 smaller body zones. Managed code only, no network access.</Description>
+    <Copyright>Copyright (c) 2026 Isvrat</Copyright>
+    <NeutralLanguage>en</NeutralLanguage>
+    <Deterministic>true</Deterministic>
+    <DebugType>none</DebugType>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <NoWarn>$(NoWarn);CS0649;CS0168;CS0219;CS0414;CS0169;CS0162;CS8981</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net35" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Remove="MeinaForge\Properties\**" />
+    <!-- tools\ holds stand-alone helper programs (glyph preview, dead-code
+         analysis); they are not part of the plugin. -->
+    <Compile Remove="tools\**" />
+    <None Remove="tools\**" />
+  </ItemGroup>
+
+  <!--
+    References come from a Koikatsu install with BepInEx 5, KKAPI and
+    BepisPlugins. Point KoikatsuDir at it:
+        dotnet build -c Release -p:KoikatsuDir="D:\Games\Koikatsu"
+    Default: the game folder two levels above this project
+    (<game>\<any folder>\KK_IsvratEverythingJellyPhysic).
+  -->
+  <PropertyGroup>
+    <KoikatsuDir Condition="'$(KoikatsuDir)' == ''">$(MSBuildThisFileDirectory)..\..\</KoikatsuDir>
+    <KkDir>$(KoikatsuDir)</KkDir>
+    <KkDir Condition="!HasTrailingSlash('$(KkDir)')">$(KkDir)\</KkDir>
+    <KkManaged>$(KkDir)CharaStudio_Data\Managed\</KkManaged>
+  </PropertyGroup>
+
+  <Target Name="CheckKoikatsuDir" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(KkDir)BepInEx\core\BepInEx.dll') Or !Exists('$(KkManaged)Assembly-CSharp.dll')"
+           Text="Koikatsu not found at '$(KkDir)'. Build with -p:KoikatsuDir=&quot;path to the game folder&quot; (it needs CharaStudio_Data\Managed, BepInEx\core, BepInEx\plugins\KKAPI.dll and BepInEx\plugins\KK_BepisPlugins\ExtensibleSaveFormat.dll)." />
+  </Target>
+
+  <ItemGroup>
+    <Reference Include="BepInEx"><HintPath>$(KkDir)BepInEx\core\BepInEx.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="0Harmony"><HintPath>$(KkDir)BepInEx\core\0Harmony.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine"><HintPath>$(KkManaged)UnityEngine.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.UI"><HintPath>$(KkManaged)UnityEngine.UI.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Assembly-CSharp"><HintPath>$(KkManaged)Assembly-CSharp.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Assembly-CSharp-firstpass"><HintPath>$(KkManaged)Assembly-CSharp-firstpass.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="KKAPI"><HintPath>$(KkDir)BepInEx\plugins\KKAPI.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="ExtensibleSaveFormat"><HintPath>$(KkDir)BepInEx\plugins\KK_BepisPlugins\ExtensibleSaveFormat.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+</Project>

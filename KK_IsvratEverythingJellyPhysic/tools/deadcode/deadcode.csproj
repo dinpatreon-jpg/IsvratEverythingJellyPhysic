@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Reachability-based dead code removal for the plugin (Roslyn from the
+    installed .NET SDK). See the header of Program.cs; the compile references
+    come from:
+      dotnet msbuild ..\..\KK_IsvratEverythingJellyPhysic.csproj -p:Configuration=Release -t:ResolveReferences -getItem:ReferencePath
+    (the "Identity" of each item, one path per line, into refs.txt).
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- The SDK's own Roslyn needs the SDK's runtime. -->
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RoslynDir>$(NetCoreRoot)sdk\$(NETCoreSdkVersion)\Roslyn\bincore\</RoslynDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Microsoft.CodeAnalysis"><HintPath>$(RoslynDir)Microsoft.CodeAnalysis.dll</HintPath></Reference>
+    <Reference Include="Microsoft.CodeAnalysis.CSharp"><HintPath>$(RoslynDir)Microsoft.CodeAnalysis.CSharp.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>
