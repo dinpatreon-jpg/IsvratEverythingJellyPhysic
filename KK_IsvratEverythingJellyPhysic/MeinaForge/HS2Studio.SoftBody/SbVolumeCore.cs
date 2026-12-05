@@ -175,11 +175,10 @@ internal sealed class SbVolumeCore
 
 	internal float SimulationHz = 180f;
 
-	/// <summary>Substeps for one frame (release 1.0 optimisation). The count
-	/// used to follow the frame time alone (ceil(dt x Hz)), so a slow frame
-	/// asked for MORE substeps and the next frame got slower still - one
-	/// character on the C# kernels sank to 10 fps. Now never more than a
-	/// 40 fps frame needs; below that each substep is simply longer.</summary>
+	/// <summary>Substeps for one frame: never more than a 40 fps frame
+	/// needs; below that each substep is simply longer. Following the frame
+	/// time alone (ceil(dt x Hz)), a slow frame would ask for MORE substeps
+	/// and the next frame would get slower still.</summary>
 	internal static int CappedSteps(float dt, float hz)
 	{
 		int want = (int)Math.Ceiling(dt * hz);
@@ -215,11 +214,11 @@ internal sealed class SbVolumeCore
 
 	internal float InputForceScale = 1f;
 
-	/// <summary>1.0.7: the largest input acceleration of the last step
+	/// <summary>The largest input acceleration of the last step
 	/// (m/s^2) - how hard the body moves this part right now.</summary>
 	internal float InputPeak;
 
-	/// <summary>1.0.7: extra velocity loss (1/s) while the body has been
+	/// <summary>Extra velocity loss (1/s) while the body has been
 	/// still for a while (SbVolumeMotion.Settle) - any swing left over dies
 	/// out instead of ringing on.</summary>
 	internal float SettleRate;

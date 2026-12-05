@@ -15,19 +15,44 @@ public class SbMain : MonoBehaviour
 
 	private static ConfigFile _bootConfig;
 
-	private static ManualLogSource _bootLog;
+	private static MeinaForge.MfLog _bootLog;
 
 	private SbConfig Config;
 
-	internal static ManualLogSource Log;
+	internal static MeinaForge.MfLog Log;
 
 	internal static bool GloballyEnabled = true;
 
-	internal static ConfigEntry<bool> CfgDiagnosticLog;
+
 
 	internal static ConfigEntry<float> CfgClothFollowDistanceM;
 
 	internal static ConfigEntry<float> CfgClothReachM;
+
+	/// <summary>The Clothes page's "Through the body" sliders: how garments
+	/// keep clear of the moving flesh (SbSkin's cloth floor).</summary>
+	internal static ConfigEntry<float> CfgClothOffsetMm;
+
+	internal static ConfigEntry<float> CfgClothGapKept;
+
+	internal static ConfigEntry<float> CfgClothRoomMm;
+
+	internal static ConfigEntry<float> CfgClothRoomShare;
+
+	internal static ConfigEntry<float> CfgClothHeldCm;
+
+	internal static ConfigEntry<float> CfgClothInsideCm;
+
+	/// <summary>Those sliders into the cloth floor, clamped to their ranges.</summary>
+	internal static void ApplyClothFit()
+	{
+		SbSkin.ClothOffsetM = ((CfgClothOffsetMm != null) ? Mathf.Clamp(CfgClothOffsetMm.Value, 0f, 6f) : 0f) * 0.001f;
+		SbSkin.ClothFloorKeep = (CfgClothGapKept != null) ? Mathf.Clamp(CfgClothGapKept.Value, 0.5f, 1f) : 0.9f;
+		SbSkin.ClothFloorClearM = ((CfgClothRoomMm != null) ? Mathf.Clamp(CfgClothRoomMm.Value, 0f, 10f) : 2f) * 0.001f;
+		SbSkin.ClothFloorClearShare = (CfgClothRoomShare != null) ? Mathf.Clamp(CfgClothRoomShare.Value, 0f, 0.5f) : 0.05f;
+		SbSkin.ClothFloorBandM = ((CfgClothHeldCm != null) ? Mathf.Clamp(CfgClothHeldCm.Value, 1f, 7f) : 3f) * 0.01f;
+		SbSkin.ClothFloorInsideM = ((CfgClothInsideCm != null) ? Mathf.Clamp(CfgClothInsideCm.Value, 0f, 3f) : 1f) * 0.01f;
+	}
 
 	internal static ConfigEntry<bool> CfgMeshContact;
 
@@ -39,7 +64,37 @@ public class SbMain : MonoBehaviour
 
 	internal static bool MeshContactSelf = true;
 
-	/// <summary>1.0.16: running total (ms) of the window's OnGUI and Update,
+	/// <summary>The settings page's "Contact" sliders (every character; mesh
+	/// and bones): how the touching bodies - the game's collider capsules -
+	/// press the flesh.</summary>
+	internal static ConfigEntry<float> CfgContactThickMm;
+
+	internal static ConfigEntry<float> CfgContactDeepCm;
+
+	internal static ConfigEntry<float> CfgContactGiveWay;
+
+	/// <summary>Extra thickness (m) added to every touching capsule: the
+	/// game's colliders are often thinner than the drawn body, which then
+	/// sinks into the flesh before its capsule touches it.</summary>
+	internal static float ContactThickM;
+
+	/// <summary>A body buried deeper than this (m) passes through, faded
+	/// from 0.7x to 1.3x of it (lattice push and bones); the lattice skin
+	/// imprint is full up to 5/7 of it and gone at 9/7.</summary>
+	internal static float ContactDeepM = 0.07f;
+
+	/// <summary>How fast the flesh gets out of a body's way (1 = the
+	/// standard 18 per second; the lattice's step per frame grows with it).</summary>
+	internal static float ContactGiveWay = 1f;
+
+	internal static void ApplyContactTune()
+	{
+		ContactThickM = ((CfgContactThickMm != null) ? Mathf.Clamp(CfgContactThickMm.Value, 0f, 30f) : 0f) * 0.001f;
+		ContactDeepM = ((CfgContactDeepCm != null) ? Mathf.Clamp(CfgContactDeepCm.Value, 2f, 25f) : 7f) * 0.01f;
+		ContactGiveWay = (CfgContactGiveWay != null) ? Mathf.Clamp(CfgContactGiveWay.Value, 0.25f, 4f) : 1f;
+	}
+
+	/// <summary>Running total (ms) of the window's OnGUI and Update,
 	/// for the frame-cost line of the log.</summary>
 	internal static float PerfGuiMs;
 
@@ -62,8 +117,11 @@ public class SbMain : MonoBehaviour
 	{
 		float num = ((CfgClothFollowDistanceM != null) ? CfgClothFollowDistanceM.Value : 0.03f);
 		float num2 = ((CfgClothReachM != null) ? CfgClothReachM.Value : 0.07f);
-		return Mathf.Clamp(Mathf.Max(num, num2), 0.005f, 0.15f);
+		return Mathf.Clamp(Mathf.Max(num, num2), 0.005f, ClothReachMaxM);
 	}
+
+	/// <summary>The most Clothes reach (m) - the settings slider's top.</summary>
+	internal const float ClothReachMaxM = 0.25f;
 
 	internal static ConfigEntry<float> CfgUnitsPerMeter;
 
@@ -132,17 +190,9 @@ public class SbMain : MonoBehaviour
 
 	internal static string VersionLabel => MeinaForge.MfPlugin.DisplayName;
 
-	internal static bool DiagnosticLogEnabled
-	{
-		get
-		{
-			if (CfgDiagnosticLog != null)
-			{
-				return CfgDiagnosticLog.Value;
-			}
-			return false;
-		}
-	}
+	/// <summary>"Debug mode (log)" (MeinaForge.MfLog): the detailed traces
+	/// and the live log file.</summary>
+	internal static bool DiagnosticLogEnabled => MeinaForge.MfLog.On;
 
 	internal static bool MorphLayerOn
 	{
@@ -201,7 +251,7 @@ public class SbMain : MonoBehaviour
 		}
 	}
 
-	internal static SbMain Boot(GameObject host, ConfigFile config, ManualLogSource log)
+	internal static SbMain Boot(GameObject host, ConfigFile config, MeinaForge.MfLog log)
 	{
 		_bootConfig = config;
 		_bootLog = log;
@@ -233,18 +283,65 @@ public class SbMain : MonoBehaviour
 			}
 			Log.LogInfo("[SoftBody] Removed the retired setting General/Enabled from .cfg (ON/OFF is saved per character)");
 		}
-		CfgDiagnosticLog = Config.Bind("Diagnostics", "DiagnosticLog", defaultValue: false, "Detailed log for troubleshooting, into the BepInEx log (and the LiveLogPath file). When off, the start-up summary and problem notices are still logged.");
+
 		CfgClothFollowDistanceM = Config.Bind("Physics", "ClothFollowDistanceM", 0.03f, "How close a clothing vertex must be to a body vertex to follow it (metres).");
-		CfgClothReachM = Config.Bind("Physics", "ClothesReachM", 0.07f, "Clothes reach (metres): garment vertices this close to soft flesh move with it - skirts over the butt, loose tops over the belly. Larger = fewer clip-throughs, a little more CPU.");
+		CfgClothReachM = Config.Bind("Physics", "ClothesReachM", 0.07f, new ConfigDescription("Clothes reach (metres): garment vertices this close to soft flesh move with it - skirts over the butt, loose tops over the belly. Larger = fewer clip-throughs, more work when a character is built. Only clothes: contact has its own settings (Contact).", new AcceptableValueRange<float>(0.02f, ClothReachMaxM)));
 		CfgClothReachM.SettingChanged += delegate
 		{
 			SbRig.RequestRebuildAllCharacters("cfg Physics/ClothesReachM changed");
+		};
+		CfgClothOffsetMm = Config.Bind("Clothes", "OffsetMm", 0f, new ConfigDescription("Extra gap (mm) garments keep above the flesh while it moves under them. Fades in with the motion: a still body keeps the game's exact fit.", new AcceptableValueRange<float>(0f, 6f)));
+		CfgClothGapKept = Config.Bind("Clothes", "GapKept", 0.9f, new ConfigDescription("Share of its own gap above the skin a garment keeps while the flesh moves (1 = all of it).", new AcceptableValueRange<float>(0.5f, 1f)));
+		CfgClothRoomMm = Config.Bind("Clothes", "RoomMm", 2f, new ConfigDescription("Most extra room (mm) a garment gets while the skin under it swings outward; the skin held under tights and shorts keeps the same room.", new AcceptableValueRange<float>(0f, 10f)));
+		CfgClothRoomShare = Config.Bind("Clothes", "RoomShare", 0.05f, new ConfigDescription("Share of the skin's outward swing added as that room (up to RoomMm).", new AcceptableValueRange<float>(0f, 0.5f)));
+		CfgClothHeldCm = Config.Bind("Clothes", "HeldUpToCm", 3f, new ConfigDescription("Garment points up to this far (cm) above the skin are kept off it; farther ones (a skirt's hem, a loose coat) hang free. Only within Clothes reach.", new AcceptableValueRange<float>(1f, 7f)));
+		CfgClothInsideCm = Config.Bind("Clothes", "InsideUpToCm", 1f, new ConfigDescription("Garment points sitting up to this deep (cm) inside the skin in the game's own pose (tights, a tight waistband) are kept from sinking deeper.", new AcceptableValueRange<float>(0f, 3f)));
+		ApplyClothFit();
+		CfgClothOffsetMm.SettingChanged += delegate
+		{
+			ApplyClothFit();
+		};
+		CfgClothGapKept.SettingChanged += delegate
+		{
+			ApplyClothFit();
+		};
+		CfgClothRoomMm.SettingChanged += delegate
+		{
+			ApplyClothFit();
+		};
+		CfgClothRoomShare.SettingChanged += delegate
+		{
+			ApplyClothFit();
+		};
+		CfgClothHeldCm.SettingChanged += delegate
+		{
+			ApplyClothFit();
+		};
+		CfgClothInsideCm.SettingChanged += delegate
+		{
+			ApplyClothFit();
 		};
 		CfgMeshContact = Config.Bind("Physics", "MeshContact", false, "Butt, thighs, calves and arms (mesh) are dented by the bodies touching them - other characters and the character's own hands - and take their push, then spring back. The breasts have their own contact (Breasts -> Contact).");
 		CfgMeshContactSelf = Config.Bind("Physics", "MeshContactSelf", true, "The character's own hands, forearms and feet dent its own butt and legs too.");
 		MeshContact = CfgMeshContact.Value;
 		MeshContactSelf = CfgMeshContactSelf.Value;
-		SbSelfTest.Bind(Config.Bind("Diagnostics", "SelfTestCmd", "", SbSelfTest.Help));
+		CfgContactThickMm = Config.Bind("Contact", "ThicknessMm", 0f, new ConfigDescription("Extra thickness (mm) of every touching body (the game's colliders): the flesh gives way before the drawn body reaches it. Mesh legs, butt and arms, and the bone zones.", new AcceptableValueRange<float>(0f, 30f)));
+		CfgContactDeepCm = Config.Bind("Contact", "PassesThroughAtCm", 7f, new ConfigDescription("A body buried deeper than this (cm) passes through the flesh instead of pushing it, as in the game. Higher = deep presses still dent.", new AcceptableValueRange<float>(2f, 25f)));
+		CfgContactGiveWay = Config.Bind("Contact", "GiveWay", 1f, new ConfigDescription("How fast the flesh gets out of a touching body's way (1 = standard). Higher = less clipping on quick touches.", new AcceptableValueRange<float>(0.25f, 4f)));
+		ApplyContactTune();
+		CfgContactThickMm.SettingChanged += delegate
+		{
+			ApplyContactTune();
+		};
+		CfgContactDeepCm.SettingChanged += delegate
+		{
+			ApplyContactTune();
+		};
+		CfgContactGiveWay.SettingChanged += delegate
+		{
+			ApplyContactTune();
+		};
+		SbSelfTest.Bind(Config.Bind("Diagnostics", "SelfTestCmd", "", new ConfigDescription(SbSelfTest.Help, null, new MeinaForge.ConfigurationManagerAttributes { Browsable = false })));
 		CfgSkirtFollow = Config.Bind("Physics", "SkirtsFollow", true, "Skirts and other hanging garments follow the butt and thighs (by proximity). Off: only garments skinned to those parts follow, as in the original mesh physics.");
 		CfgAccessoryFollow = Config.Bind("Physics", "AccessoriesFollow", true, "Accessories on the arms and legs (bracelets, armbands, garters, anklets) ride the flesh around them.");
 		SkirtFollow = CfgSkirtFollow.Value;
@@ -300,11 +397,11 @@ public class SbMain : MonoBehaviour
 		UnitsPerMeter = ((CfgUnitsPerMeter.Value > 0.01f) ? CfgUnitsPerMeter.Value : 1f);
 		try
 		{
-			SbLiveLog.Init(Log, (CfgLiveLogPath != null) ? CfgLiveLogPath.Value : null);
+			SbLiveLog.Init(Log.Source, (CfgLiveLogPath != null) ? CfgLiveLogPath.Value : null);
 		}
 		catch (Exception ex)
 		{
-			Log.LogInfo("[SoftBody] R32-6 Exception in SbLiveLog.Init: " + ex.Message);
+			Log.LogInfo("[SoftBody] Exception in SbLiveLog.Init: " + ex.Message);
 		}
 		ApplyFixedDeltaTimeOverride();
 		LogEnvironment();
@@ -324,7 +421,7 @@ public class SbMain : MonoBehaviour
 			};
 			CfgWorkerThreads.SettingChanged += delegate
 			{
-				SbSkin.ResetWorkerHangFatal("cfg Physics/WorkerThreads changed (R15-1)");
+				SbSkin.ResetWorkerHangFatal("cfg Physics/WorkerThreads changed");
 			};
 			CfgMorphEnabled.SettingChanged += delegate
 			{
@@ -372,7 +469,7 @@ public class SbMain : MonoBehaviour
 			{
 			}
 		}
-		Log.LogInfo("[SoftBody] R21 low-7: removed config keys retired in v4 from .cfg: " + num + "/" + ObsoletePhysicsKeys.Length + ((num > 0) ? ("(" + string.Join(", ", list.ToArray()) + ")") : "(none were left)"));
+		Log.LogInfo("[SoftBody] removed retired config keys from .cfg: " + num + "/" + ObsoletePhysicsKeys.Length + ((num > 0) ? ("(" + string.Join(", ", list.ToArray()) + ")") : "(none were left)"));
 	}
 
     /*keep*/
@@ -417,8 +514,8 @@ public class SbMain : MonoBehaviour
 		}
 	}
 
-	// Unity messages (called by name - restored 1.0.2 after a cleanup pass
-	// removed them as "unused").
+	// Unity messages (called by name - not unused, even though nothing
+	// in the code calls them).
 	private void FixedUpdate()
 	{
 		try
@@ -485,8 +582,8 @@ public class SbMain : MonoBehaviour
 
 	private void LogEnvironment()
 	{
-		Log.LogInfo("[SoftBody][Env] " + VersionLabel + " | " + DescribeLayerCfg() + " | Physics: UnitsPerMeter=" + ((CfgUnitsPerMeter != null) ? CfgUnitsPerMeter.Value : 1f) + " ClothFollowDistanceM=" + ((CfgClothFollowDistanceM != null) ? CfgClothFollowDistanceM.Value : 0.03f) + " TangentUpdateInterval=" + ((CfgTangentUpdateInterval == null) ? 1 : CfgTangentUpdateInterval.Value) + " ClothLowImpactInterval=" + ((CfgClothLowImpactInterval != null) ? CfgClothLowImpactInterval.Value : 3) + " ClothUpdateInterval=" + ((CfgClothUpdateInterval == null) ? 1 : CfgClothUpdateInterval.Value) + " FixedDeltaTimeOverride=" + ((CfgFixedDeltaTimeOverride != null) ? CfgFixedDeltaTimeOverride.Value : 0f) + " WorkerThreads=" + ((CfgWorkerThreads != null) ? CfgWorkerThreads.Value : 0) + " ShellSpacingMm=" + ((CfgShellSpacingMm != null) ? CfgShellSpacingMm.Value : 9f) + " ShellMaxParticles=" + ((CfgShellMaxParticles != null) ? CfgShellMaxParticles.Value : 600) + " ShellEnvelopeStart=" + ((CfgShellEnvelopeStart != null) ? CfgShellEnvelopeStart.Value : 0.6f) + " | Diagnostics: DiagnosticLog=" + (CfgDiagnosticLog != null && CfgDiagnosticLog.Value) + " ThreadingVerify=" + (CfgThreadingVerify != null && CfgThreadingVerify.Value) + " ShellDebugBypass=" + (CfgShellDebugBypass != null && CfgShellDebugBypass.Value) + " LiveLog=" + (SbLiveLog.Enabled ? SbLiveLog.Path : "(disabled)") + " | fixedDeltaTime=" + Time.fixedDeltaTime + " logical cores=" + Environment.ProcessorCount);
-		Log.LogInfo("[SoftBody] Environment constants: fixedDeltaTime=" + Time.fixedDeltaTime + " Physics.gravity=" + Physics.gravity.ToString() + " unitsPerMeter=" + UnitsPerMeter + "(constant. 1unit~" + (100f / UnitsPerMeter).ToString("F2") + "cm) TangentUpdateInterval=" + ((CfgTangentUpdateInterval == null) ? 1 : CfgTangentUpdateInterval.Value) + " ClothLowImpactInterval(R5-7)=" + ((CfgClothLowImpactInterval != null) ? CfgClothLowImpactInterval.Value : 2) + " WorkerThreads(R13-3)=" + ((CfgWorkerThreads != null) ? CfgWorkerThreads.Value : 0) + "(logical cores=" + Environment.ProcessorCount + " default=cores-2(max 14)=" + DefaultWorkerThreads + ") ThreadingVerify=" + (CfgThreadingVerify != null && CfgThreadingVerify.Value) + " | v4 Shell: spacing=" + ((CfgShellSpacingMm != null) ? CfgShellSpacingMm.Value : 7f) + "mm max particles=" + ((CfgShellMaxParticles != null) ? CfgShellMaxParticles.Value : 2000) + " envelope start=" + ((CfgShellEnvelopeStart != null) ? CfgShellEnvelopeStart.Value : 0.75f) + " ShellDebugBypass(R22-A)=" + (CfgShellDebugBypass != null && CfgShellDebugBypass.Value) + " Physics.reuseCollisionCallbacks=" + MfUnity.CollisionReuse);
+		Log.LogInfo("[SoftBody][Env] " + VersionLabel + " | " + DescribeLayerCfg() + " | Physics: UnitsPerMeter=" + ((CfgUnitsPerMeter != null) ? CfgUnitsPerMeter.Value : 1f) + " ClothFollowDistanceM=" + ((CfgClothFollowDistanceM != null) ? CfgClothFollowDistanceM.Value : 0.03f) + " TangentUpdateInterval=" + ((CfgTangentUpdateInterval == null) ? 1 : CfgTangentUpdateInterval.Value) + " ClothLowImpactInterval=" + ((CfgClothLowImpactInterval != null) ? CfgClothLowImpactInterval.Value : 3) + " ClothUpdateInterval=" + ((CfgClothUpdateInterval == null) ? 1 : CfgClothUpdateInterval.Value) + " FixedDeltaTimeOverride=" + ((CfgFixedDeltaTimeOverride != null) ? CfgFixedDeltaTimeOverride.Value : 0f) + " WorkerThreads=" + ((CfgWorkerThreads != null) ? CfgWorkerThreads.Value : 0) + " ShellSpacingMm=" + ((CfgShellSpacingMm != null) ? CfgShellSpacingMm.Value : 9f) + " ShellMaxParticles=" + ((CfgShellMaxParticles != null) ? CfgShellMaxParticles.Value : 600) + " ShellEnvelopeStart=" + ((CfgShellEnvelopeStart != null) ? CfgShellEnvelopeStart.Value : 0.6f) + " | Diagnostics: DebugMode=" + DiagnosticLogEnabled + " ThreadingVerify=" + (CfgThreadingVerify != null && CfgThreadingVerify.Value) + " ShellDebugBypass=" + (CfgShellDebugBypass != null && CfgShellDebugBypass.Value) + " LiveLog=" + (SbLiveLog.Enabled ? SbLiveLog.Path : "(disabled)") + " | fixedDeltaTime=" + Time.fixedDeltaTime + " logical cores=" + Environment.ProcessorCount);
+		Log.LogInfo("[SoftBody] Environment constants: fixedDeltaTime=" + Time.fixedDeltaTime + " Physics.gravity=" + Physics.gravity.ToString() + " unitsPerMeter=" + UnitsPerMeter + "(constant. 1unit~" + (100f / UnitsPerMeter).ToString("F2") + "cm) TangentUpdateInterval=" + ((CfgTangentUpdateInterval == null) ? 1 : CfgTangentUpdateInterval.Value) + " ClothLowImpactInterval=" + ((CfgClothLowImpactInterval != null) ? CfgClothLowImpactInterval.Value : 2) + " WorkerThreads=" + ((CfgWorkerThreads != null) ? CfgWorkerThreads.Value : 0) + "(logical cores=" + Environment.ProcessorCount + " default=cores-2(max 14)=" + DefaultWorkerThreads + ") ThreadingVerify=" + (CfgThreadingVerify != null && CfgThreadingVerify.Value) + " | v4 Shell: spacing=" + ((CfgShellSpacingMm != null) ? CfgShellSpacingMm.Value : 7f) + "mm max particles=" + ((CfgShellMaxParticles != null) ? CfgShellMaxParticles.Value : 2000) + " envelope start=" + ((CfgShellEnvelopeStart != null) ? CfgShellEnvelopeStart.Value : 0.75f) + " ShellDebugBypass=" + (CfgShellDebugBypass != null && CfgShellDebugBypass.Value) + " Physics.reuseCollisionCallbacks=" + MfUnity.CollisionReuse);
 	}
 
 	internal static void LogThrottledException(string tag, Exception e)

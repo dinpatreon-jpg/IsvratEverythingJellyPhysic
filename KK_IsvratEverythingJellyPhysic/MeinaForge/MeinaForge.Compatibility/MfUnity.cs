@@ -19,8 +19,8 @@ internal static class MfUnity
 		vertexWrites[id] = n + 1;
 	}
 
-	/// <summary>How many times this plugin wrote the mesh's vertices (1.0.7:
-	/// an upload may be skipped only if nothing else wrote it since).</summary>
+	/// <summary>How many times this plugin wrote the mesh's vertices (an
+	/// upload may be skipped only if nothing else wrote it since).</summary>
 	internal static int VertexWrites(Mesh mesh)
 	{
 		int n;

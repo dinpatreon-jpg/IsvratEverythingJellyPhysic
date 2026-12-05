@@ -22,23 +22,26 @@ namespace KK_BellyThighPhysics
     /// Settings are PER CHARACTER (like BreastPhysicsController) and are saved
     /// into the character card / studio scene.
     ///
-    /// MeinaJelly: no longer a plugin of its own. MeinaForge.MfPlugin boots this
-    /// component on its own GameObject (see <see cref="Boot"/>). In Studio the
-    /// settings live on the Jelly tab of the MeinaForge window
-    /// (MeinaForge.JellyModule); the classic window below is kept for the main
-    /// game, where MeinaForge's window does not exist.
+    /// Not a plugin of its own: MeinaForge.MfPlugin boots this component on
+    /// its own GameObject (see <see cref="Boot"/>). In Studio the settings
+    /// live in the plugin's window (HS2Studio.SoftBody.IejQuick); the classic
+    /// window below is for the main game, where that window does not exist.
     /// </summary>
     public class BellyThighPhysicsPlugin : MonoBehaviour
     {
-        // GUID intentionally kept from the old name so settings saved in cards
-        // and scenes keep loading. It is the extended-data id and the Harmony
-        // id - NOT a BepInEx plugin GUID any more.
-        public const string GUID = "maksim.kk.bellythighphysics";
+        // The extended-data id (cards, scenes) and the Harmony id - not a
+        // BepInEx plugin GUID.
+        public const string GUID = "isvrat.kk.bellythighphysics";
+
+        /// <summary>The bone-zone data id existing cards and scenes may carry
+        /// (also EverythingJelly's). Read only where GUID's data is absent,
+        /// cleared where this plugin writes its own.</summary>
+        internal const string LegacyDataId = "maksim.kk.bellythighphysics";
         public const string PluginName = "IsvratEverythingJellyPhysic";
         private const string PresetHeader = "IsvratEverythingJellyPhysic bone preset v";
         private const string OldPresetHeader = "EverythingJelly preset v";
 
-        internal static ManualLogSource Log;
+        internal static MeinaForge.MfLog Log;
 
         internal static BellyThighPhysicsPlugin Instance;
 
@@ -48,16 +51,16 @@ namespace KK_BellyThighPhysics
         internal static bool ClassicWindow = true;
 
         private static ConfigFile _bootConfig;
-        private static ManualLogSource _bootLog;
+        private static MeinaForge.MfLog _bootLog;
 
-        /// <summary>EverythingJelly's own config file (maksim.kk.bellythighphysics.cfg).</summary>
+        /// <summary>The bone zones' own config file (isvrat.kk.bellythighphysics.cfg).</summary>
         private ConfigFile Config;
 
         /// <summary>Let MeinaForge's SoftBody mesh physics own Breast / Butt / Thigh
         /// when its region is on for that character.</summary>
         internal static ConfigEntry<bool> SoftBodyTakeover;
 
-        internal static BellyThighPhysicsPlugin Boot(GameObject host, ConfigFile config, ManualLogSource log, bool classicWindow)
+        internal static BellyThighPhysicsPlugin Boot(GameObject host, ConfigFile config, MeinaForge.MfLog log, bool classicWindow)
         {
             _bootConfig = config;
             _bootLog = log;
@@ -95,7 +98,7 @@ namespace KK_BellyThighPhysics
             public ConfigEntry<float> AxisY;
             public ConfigEntry<float> AxisZ;
             public ConfigEntry<float> Extra;       // group-specific (Cheek: inward mult)
-            /// <summary>MeinaJelly: the zone's SoftBody-style settings for new
+            /// <summary>The zone's SoftBody-style settings for new
             /// characters ("key=value;..."). Empty = derived from the spring
             /// values above.</summary>
             public ConfigEntry<string> Tissue;
@@ -128,7 +131,6 @@ namespace KK_BellyThighPhysics
         internal static bool AccessoryCarry = true;
         internal static ConfigEntry<bool> SelfHeal;
         internal static ConfigEntry<bool> NippleFollow;
-        internal static ConfigEntry<bool> VerboseLog;
 
         // Defaults for new characters, indexed by (int)JiggleGroup.
         internal static GroupSettings[] Groups;
@@ -163,13 +165,15 @@ namespace KK_BellyThighPhysics
         private string _presetName = "MyPreset";
         private Vector2 _presetScroll;
         private string[] _presetFiles = new string[0];
+        private string _deleteArmed;
+        private float _deleteArmedAt;
 
         internal static string PresetDir
         {
             get
             {
                 string dir = Path.Combine(Paths.GameRootPath, "UserData\\IsvratEverythingJellyPhysic\\Jelly");
-                MeinaForge.MfFolders.CarryOver(Path.Combine(Paths.GameRootPath, "UserData\\EverythingJelly"), dir);
+                MeinaForge.MfFolders.CarryOver(Path.Combine(Paths.GameRootPath, "UserData\\EverythingJelly"), dir, "*.jelly.txt");
                 return dir;
             }
         }
@@ -249,10 +253,7 @@ namespace KK_BellyThighPhysics
             ForeignBackoff = Config.Bind("Advanced", "Hand over contested bones", false,
                 "Stop driving a bone entirely after another tool overwrites it 10 frames in a row. " +
                 "Off by default: constraint tools rewrite bones every frame by design.");
-            VerboseLog = Config.Bind("General", "Diagnostic logging", false,
-                "Writes the per-character scan details, rig dump and zone warnings to the log. " +
-                "Off by default - these are only useful when something is being diagnosed, and " +
-                "they are long. The 'Export bone report' button always writes, switch or not.");
+
             NippleFollow = Config.Bind("Advanced", "Nipples follow the breast", true,
                 "Drives the cf_s_bnip* bones so the nipple travels with the breast tip. " +
                 "Measured from the rig: the nipple chain is a SIBLING of the breast tip deform " +
@@ -270,24 +271,24 @@ namespace KK_BellyThighPhysics
             _defaultsStale = rev.Value < DefaultsRevision;
             rev.Value = DefaultsRevision;
 
-            // Once: undo the accidental "new characters start with bones OFF"
-            // that "Save as defaults" used to write.
+            // Once: undo a "new characters start with bones OFF" default
+            // written by "Save as defaults".
             var masterFix = Config.Bind("General", "Master default restored", false,
-                "Internal. Set once the 'Enable on characters by default' switch was put back on (1.11.1).");
+                "Internal. Set once the 'Enable on characters by default' switch was put back on.");
             if (!masterFix.Value)
             {
                 EnableOnNewCharacters.Value = true;
                 masterFix.Value = true;
             }
 
-            // Once (1.0.3): the global limits back to their defaults. At Axis
+            // Once: the global limits back to their defaults. At Axis
             // limit 10 every bone zone sat on its ceiling every frame - the
             // offset only flipped between two extremes, which reads as "the
-            // zone does nothing" - and the window no longer offers these
+            // zone does nothing" - and the window does not offer these
             // values. Done here, inside the plugin, because an edit of the
             // .cfg made while the game runs is written over by BepInEx.
             var limitsFix = Config.Bind("Advanced", "Limits reset", false,
-                "Internal. Set once Axis limit X/Y/Z and Max offset were put back to their defaults (1.0.3).");
+                "Internal. Set once Axis limit X/Y/Z and Max offset were put back to their defaults.");
             if (!limitsFix.Value)
             {
                 bool changed = AxisLimitX.Value != 1f || AxisLimitY.Value != 1f || AxisLimitZ.Value != 1f || MaxOffset.Value > 0.0501f;
@@ -315,7 +316,6 @@ namespace KK_BellyThighPhysics
                 // already in the .cfg and never looks at a default again. The
                 // feature looked broken when it was simply switched off on disk.
                 NippleFollow.Value = true;
-                VerboseLog.Value = false;
             }
 
             Groups = new[]
@@ -414,7 +414,8 @@ namespace KK_BellyThighPhysics
         internal static void ImportGlobals(System.Collections.IList v)
         {
             if (v == null || v.Count < 15) return;
-            Enabled.Value = Convert.ToSingle(v[0]) > 0.5f;
+            // v[0] is the master switch: not taken - a scene never switches
+            // the bone engine off for the user.
             MaxOffset.Value = Convert.ToSingle(v[1]);
             Gravity.Value = Convert.ToSingle(v[2]);
             AxisLimitX.Value = Convert.ToSingle(v[3]);
@@ -543,17 +544,16 @@ namespace KK_BellyThighPhysics
         /// <summary>
         /// Diagnostic output. Always LogInfo, never LogMessage: Message is the level
         /// BepInEx surfaces on screen, and a per-character rig dump there buries the
-        /// game under text. Gated by a switch that is off by default - this is
-        /// material for diagnosing a problem, not for every session.
+        /// game under text. Written only in "Debug mode (log)", like every line
+        /// (MeinaForge.MfLog).
         /// </summary>
         internal static void Diag(string msg)
         {
-            if (Log == null || VerboseLog == null || !VerboseLog.Value) return;
-            Log.LogInfo("[IsvratJelly] " + msg);
+            if (Log != null) Log.LogInfo("[IsvratJelly] " + msg);
         }
 
-        /// <summary>Output the user explicitly asked for (report buttons). Written
-        /// whatever the switch says, still at Info level so it stays off screen.</summary>
+        /// <summary>Output the user asked for (the report button) - in
+        /// "Debug mode (log)" as well.</summary>
         internal static void Report(string msg)
         {
             if (Log != null) Log.LogInfo(msg);
@@ -650,6 +650,14 @@ namespace KK_BellyThighPhysics
                 ToggleWindow();
         }
 
+        /// <summary>The settings an open scene brought along go back to the
+        /// user's own before the config is left for the next start.</summary>
+        private void OnApplicationQuit()
+        {
+            try { JellySceneSettings.RestoreOwn(); }
+            catch { }
+        }
+
         internal void RefreshPresets()
         {
             try
@@ -680,12 +688,11 @@ namespace KK_BellyThighPhysics
             var s = _zoneDefaults[g];
             if (s == null)
             {
-                // 1.0.7: the standard is the "Many" level (the face keeps Some).
+                // The standard is the "Many" level (the face keeps Some).
                 // A default saved with "Save as defaults" wins - unless it was
                 // a level below the standard.
                 var gs = Groups[g];
-                // Breast revision 4: a styled zone's standard is its Standard
-                // style (the breast's is revision 3's Realistic).
+                // A styled zone's standard is its Standard style.
                 s = JellyTissue.StyleProfile(g, HS2Studio.SoftBody.SbStyle.Standard);
                 if (gs.Tissue != null) JellyTissue.FromText(gs.Tissue.Value, s);
                 JellyTissue.UpgradeToStandard(g, s);
@@ -732,11 +739,22 @@ namespace KK_BellyThighPhysics
                 for (int i = 0; i < arr.Length; i++)
                     parts[i] = arr[i].ToString("R", CultureInfo.InvariantCulture);
                 var lines = new List<string> { PresetHeader + Jiggle.SettingsVersion, string.Join(",", parts) };
-                // MeinaJelly: one line per zone with its tissue settings. Old
-                // EverythingJelly reads only the first two lines.
+                // One line per zone with its tissue settings. EverythingJelly
+                // itself reads only the first two lines.
                 c.EnsureTissue();
                 for (int g = 0; g < Jiggle.GroupCount; g++)
                     lines.Add("tissue " + ((JiggleGroup)g) + " " + JellyTissue.ToText(c.Tissue[g]));
+                // The strengths (the character's, then one per zone) and the
+                // style of every zone.
+                var gains = new string[1 + c.ZoneGain.Length];
+                gains[0] = c.MasterGain.ToString("R", CultureInfo.InvariantCulture);
+                for (int g = 0; g < c.ZoneGain.Length; g++)
+                    gains[g + 1] = c.ZoneGain[g].ToString("R", CultureInfo.InvariantCulture);
+                lines.Add("gains " + string.Join(",", gains));
+                var styles = new string[c.ZoneStyle.Length];
+                for (int g = 0; g < styles.Length; g++)
+                    styles[g] = c.ZoneStyle[g].ToString(CultureInfo.InvariantCulture);
+                lines.Add("styles " + string.Join(",", styles));
                 File.WriteAllLines(Path.Combine(PresetDir, name + ".jelly.txt"), lines.ToArray());
                 RefreshPresets();
             }
@@ -748,7 +766,7 @@ namespace KK_BellyThighPhysics
             try
             {
                 var lines = File.ReadAllLines(file);
-                // Old presets carry the old header; both load.
+                // Presets with the older header load too.
                 string head = lines.Length > 0 && lines[0].StartsWith(PresetHeader) ? PresetHeader
                     : lines.Length > 0 && lines[0].StartsWith(OldPresetHeader) ? OldPresetHeader : null;
                 if (lines.Length < 2 || head == null) return;
@@ -757,10 +775,49 @@ namespace KK_BellyThighPhysics
                 var arr = new float[parts.Length];
                 for (int i = 0; i < parts.Length; i++)
                     arr[i] = float.Parse(parts[i], CultureInfo.InvariantCulture);
+                // A preset brings the zones' settings. The character's power
+                // switch stays as it is; so do its strengths and styles,
+                // unless the preset carries its own (gains / styles lines).
+                bool wasOn = c.SimEnabled;
+                float master = c.MasterGain;
+                var keptGains = (float[])c.ZoneGain.Clone();
+                var keptStyles = (int[])c.ZoneStyle.Clone();
                 c.ImportSettingsArray(arr, version);
+                c.SimEnabled = wasOn;
+                c.MasterGain = master;
+                Array.Copy(keptGains, c.ZoneGain, keptGains.Length);
+                Array.Copy(keptStyles, c.ZoneStyle, keptStyles.Length);
                 for (int i = 2; i < lines.Length; i++)
                 {
                     var line = lines[i];
+                    if (line.StartsWith("gains "))
+                    {
+                        var gv = line.Substring(6).Split(',');
+                        try
+                        {
+                            float m = Mathf.Clamp(float.Parse(gv[0], CultureInfo.InvariantCulture), 0f, 5f);
+                            var zg = new float[c.ZoneGain.Length];
+                            for (int g = 0; g < zg.Length; g++)
+                                zg[g] = g + 1 < gv.Length ? Mathf.Clamp(float.Parse(gv[g + 1], CultureInfo.InvariantCulture), 0f, 5f) : 1f;
+                            c.MasterGain = m;
+                            Array.Copy(zg, c.ZoneGain, zg.Length);
+                        }
+                        catch (FormatException) { }
+                        continue;
+                    }
+                    if (line.StartsWith("styles "))
+                    {
+                        var sv = line.Substring(7).Split(',');
+                        try
+                        {
+                            var zs = new int[c.ZoneStyle.Length];
+                            for (int g = 0; g < zs.Length; g++)
+                                zs[g] = g < sv.Length ? Mathf.Clamp(int.Parse(sv[g], CultureInfo.InvariantCulture), 0, 2) : 1;
+                            Array.Copy(zs, c.ZoneStyle, zs.Length);
+                        }
+                        catch (FormatException) { }
+                        continue;
+                    }
                     if (!line.StartsWith("tissue ")) continue;
                     int sp = line.IndexOf(' ', 7);
                     if (sp < 0) continue;
@@ -998,12 +1055,24 @@ namespace KK_BellyThighPhysics
                 GUILayout.Label(Path.GetFileName(file).Replace(".jelly.txt", ""), GUILayout.ExpandWidth(true));
                 if (GUILayout.Button("Load", GUILayout.Width(56)) && SelectedChar != null)
                     ImportPreset(SelectedChar, file);
-                if (GUILayout.Button("X", GUILayout.Width(26)))
+                // Delete asks twice: the first click arms the button for a
+                // few seconds ("Sure?"), the second deletes the file.
+                bool armed = _deleteArmed == file && Time.realtimeSinceStartup - _deleteArmedAt < 3f;
+                if (GUILayout.Button(armed ? "Sure?" : "X", GUILayout.Width(armed ? 52 : 26)))
                 {
-                    try { File.Delete(file); } catch { }
-                    RefreshPresets();
-                    GUILayout.EndHorizontal();
-                    break;
+                    if (!armed)
+                    {
+                        _deleteArmed = file;
+                        _deleteArmedAt = Time.realtimeSinceStartup;
+                    }
+                    else
+                    {
+                        _deleteArmed = null;
+                        try { File.Delete(file); } catch { }
+                        RefreshPresets();
+                        GUILayout.EndHorizontal();
+                        break;
+                    }
                 }
                 GUILayout.EndHorizontal();
             }
@@ -1086,16 +1155,17 @@ namespace KK_BellyThighPhysics
             if (GUILayout.Button("Resume now"))
                 JiggleDriver.SuspendFor(0f);
             GUILayout.EndHorizontal();
-            // NOTE: the old "Re-apply after constraints" toggle is gone from the
+            // NOTE: there is no "Re-apply after constraints" toggle in the
             // UI. Since the offsets are applied from a postfix on
             // Manager.Character.LateUpdate they always land after everything else,
-            // so the switch controlled nothing while still looking meaningful.
+            // so such a switch would control nothing.
             ForeignBackoff.Value = GUILayout.Toggle(ForeignBackoff.Value,
                 " Hand over bones other tools keep rewriting");
             SelfHeal.Value = GUILayout.Toggle(SelfHeal.Value,
                 " Anchor self-heal (can fight Pushup / slider changes)");
-            VerboseLog.Value = GUILayout.Toggle(VerboseLog.Value,
-                " Diagnostic logging (off = quiet; the report button always writes)");
+            if (MeinaForge.MfLog.Entry != null)
+                MeinaForge.MfLog.Entry.Value = GUILayout.Toggle(MeinaForge.MfLog.Entry.Value,
+                    " Debug mode (log) - off: nothing is written to the log, reports included");
             GUILayout.Label("Offset revert timing - keep 0. Modes 1 and 2 take the\n" +
                             "offset off before the mesh is skinned, so the physics\n" +
                             "is computed but never drawn.");
@@ -1135,7 +1205,7 @@ namespace KK_BellyThighPhysics
                 SelectedChar.HardRepair();
             if (GUILayout.Button("Re-claim bones") && SelectedChar != null)
                 JiggleDriver.ReclaimForeign(SelectedChar);
-            if (GUILayout.Button("Bone report -> log") && SelectedChar != null)
+            if (GUILayout.Button(new GUIContent("Bone report -> log", "Needs Debug mode (log) below")) && SelectedChar != null)
             {
                 JiggleDriver.LogBoneReport(SelectedChar);
                 SelectedChar.DumpRegionRigNow();
@@ -1273,7 +1343,7 @@ namespace KK_BellyThighPhysics
             if (c.GroupCollide[gi] && !UseColliders.Value)
                 GUILayout.Label("! Collisions are off globally - EXTENDED > Collisions.");
 
-            // MeinaJelly: the zone runs on SoftBody's parameter model. This
+            // The zone runs on SoftBody's parameter model. This
             // classic window (main game) shows its main controls; the Studio
             // window shows all of them.
             c.EnsureTissue();
@@ -1381,75 +1451,3 @@ namespace KK_BellyThighPhysics
         }
     }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

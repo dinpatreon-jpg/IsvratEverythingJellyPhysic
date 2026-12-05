@@ -13,9 +13,9 @@ namespace MeinaForge;
 
 /// <summary>
 /// Hosts the plugin's window (HS2Studio.SoftBody.IejQuick) in Studio: the
-/// toolbar button and the open shortcut, the window's place on screen, the
+/// open shortcut, the window's place on screen, the
 /// character it shows (the one selected in the Workspace) and the input
-/// blocking under it. Rebuilt in 1.0.2 when the old big window was removed.
+/// blocking under it.
 ///
 /// Config, section [UI]: UiScale (window size), StrengthMax (top of every
 /// strength slider), OpenShortcut, QuickX / QuickY (window position).
@@ -128,9 +128,8 @@ internal static class MfShell
 		}
 	}
 
-	/// <summary>Shows or hides the window (1.0.13: no toolbar button any more -
-	/// the user did not want it in Studio's left menu; Ctrl+J and the
-	/// OpenShortcut open it).</summary>
+	/// <summary>Shows or hides the window (no toolbar button in Studio's
+	/// left menu; Ctrl+J and the OpenShortcut open it).</summary>
 	internal static void ToggleQuick()
 	{
 		SetOpen(!_open);

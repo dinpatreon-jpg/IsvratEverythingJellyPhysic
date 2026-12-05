@@ -293,7 +293,7 @@ internal sealed class SbLowerTissue
 
 	internal readonly int JA;
 
-	/// <summary>MeinaJelly: the same tissue lattice around another limb
+	/// <summary>The same tissue lattice around another limb
 	/// segment instead of hip -> knee. 0 = the original hip/butt/thigh model,
 	/// 1 = calf (knee -> ankle), 2 = upper arm, 3 = forearm. Any segment has no
 	/// butt part: no fold, butt weights 0, every node uses the segment's own
@@ -383,6 +383,17 @@ internal sealed class SbLowerTissue
 	private readonly float[] uLim;
 
 	private readonly float[] gainArr;
+
+	/// <summary>Per node and direction (x sideways, y up, z forward, bind
+	/// space): the share of the body's motion that pushes it.</summary>
+	private readonly float[] pushDir;
+
+	/// <summary>Per node: the thigh's own share of it (none on the butt,
+	/// the calf and the arms) - where the rest calming acts.</summary>
+	private readonly float[] thighOwn;
+
+	/// <summary>Seconds the body has been still (rest calming).</summary>
+	private float stillTime;
 
 	private readonly float[] impactArr;
 
@@ -500,27 +511,43 @@ internal sealed class SbLowerTissue
 	internal static float SkinRadiusShare = 0.3f;
 
 	/// <summary>
-	/// The most a skin vertex may move (1.0.2), from its distance along the
+	/// The most a skin vertex may move, from its distance along the
 	/// surface to the still skin at the region's edge and its distance from
-	/// the limb's axis. Before, it was SkinSlope x distance: a straight cone
-	/// from the edge, so under strong shaking the skin lay on that cone and
-	/// broke into a corner at the knee and ankle. Now the slope starts at
-	/// zero at the edge (d^2 / (d + ramp)) and the motion never exceeds a
-	/// share of the radius, so the limb bends smoothly and cannot fold.
+	/// the limb's axis. The slope starts at zero at the edge (d^2 / (d +
+	/// ramp)) and the motion never exceeds a share of the radius, so the
+	/// limb bends smoothly and cannot fold (a straight cone from the edge,
+	/// SkinSlope x distance, would break into a corner at the knee and
+	/// ankle under strong shaking).
+	/// The rise and the radius share meet in a soft minimum
+	/// (rise x cap / sqrt(rise^2 + cap^2)), not a hard one: under strong
+	/// motion the skin lies on this ceiling, and a hard minimum showed as a
+	/// sharp corner where the rise met the flat top - on the front of the
+	/// thigh a hand's width above the knee. The soft one rounds that bend
+	/// off over the whole slope. Its cap is the radius share x SkinRoundCap,
+	/// so nothing gets weaker where it shows: the shoulder of the curve is
+	/// 10-20 % lower (that is the rounding), the middle of the limb reaches
+	/// 10-20 % further than the hard minimum let it - the motion is a round
+	/// swell over the whole limb, not a flat top with corners.
 	/// </summary>
 	private static float SkinLimitAt(float edgeDistance, float radius)
 	{
-		float limit = float.MaxValue;
-		if (edgeDistance < float.MaxValue)
+		bool hasRise = edgeDistance < float.MaxValue;
+		bool hasCap = radius > 1E-05f;
+		float rise = hasRise ? (SkinSlope * edgeDistance * edgeDistance / (edgeDistance + SkinRamp)) : float.MaxValue;
+		if (!hasCap)
 		{
-			limit = SkinSlope * edgeDistance * edgeDistance / (edgeDistance + SkinRamp);
+			return rise;
 		}
-		if (radius > 1E-05f)
+		if (!hasRise)
 		{
-			limit = Math.Min(limit, SkinRadiusShare * radius);
+			return SkinRadiusShare * radius;
 		}
-		return limit;
+		float cap = SkinRadiusShare * SkinRoundCap * radius;
+		return rise * cap / (float)Math.Sqrt(rise * rise + cap * cap);
 	}
+
+	/// <summary>The radius share's factor in SkinLimitAt's soft minimum.</summary>
+	internal static float SkinRoundCap = 1.25f;
 
 	internal static float SkinKnee = 0.7f;
 
@@ -538,10 +565,10 @@ internal sealed class SbLowerTissue
 
 	private float zoneMid = 0.48f;
 
-	/// <summary>Release 1.0: along the thigh (s 0 = hip, 1 = knee) the tissue
-	/// moves fully down to ThighFadeStart and fades to still at ThighFadeEnd.
-	/// Was 0.625 -> 1.0: the lower third barely moved and the moving part
-	/// ended in a visible edge.</summary>
+	/// <summary>Along the thigh (s 0 = hip, 1 = knee) the tissue moves
+	/// fully down to ThighFadeStart and fades to still at ThighFadeEnd, so
+	/// the lower third moves too and the moving part ends without a visible
+	/// edge.</summary>
 	internal static float ThighFadeStart = 0.72f;
 
 	internal static float ThighFadeEnd = 1f;
@@ -581,6 +608,36 @@ internal sealed class SbLowerTissue
 	internal static float ContrastPivotQ = -0.25f;
 
 	internal static float DirectionRange = 2f;
+
+	/// <summary>How hard the body's motion pushes the thigh's flesh, by
+	/// direction in the leg's own frame (forward = where the face looks in
+	/// the T-pose, sideways = out and in): forward/back less, sideways more.
+	/// The push, not the stiffness: a spring much stiffer one way than the
+	/// others makes neighbouring nodes part ways, which shows as edges.
+	/// Sideways 1.25: with the thigh's x1.56 share (SbStyle.ThighGain) on
+	/// top, 1.5 swung it about twice as far sideways as forward strength
+	/// alone would - it bent and broke under a hard shake, and its small
+	/// after-swings stayed visible for long.</summary>
+	internal static float ThighPushForward = 0.45f;
+
+	internal static float ThighPushLateral = 1.25f;
+
+	/// <summary>Calming the thigh once the body is still: after
+	/// RestDelay seconds without body motion the thigh's flesh gets extra
+	/// damping, growing over RestRamp seconds up to RestBrake per second.
+	/// The first swings after a stop stay as they are; the long faint
+	/// tail of small swings is taken out, so the thigh comes to a full
+	/// stop instead of trembling on (its ring is the longest of the lower
+	/// body: Many's Bounce 0.72).</summary>
+	internal static float RestDelay = 0.6f;
+
+	internal static float RestRamp = 0.6f;
+
+	internal static float RestBrake = 6f;
+
+	/// <summary>Body motion (m/s2, LastIntensity) below which the body
+	/// counts as still for the rest calming - the level SleepNow wakes at.</summary>
+	internal static float RestQuiet = 0.12f;
 
 	internal static float RelaxMax = 0.5f;
 
@@ -694,7 +751,7 @@ internal sealed class SbLowerTissue
 
 	internal float FoldS = FoldDefault;
 
-	/// <summary>1.0.1: s of the lowest point of the crotch (the lowest lower-body
+	/// <summary>The s of the lowest point of the crotch (the lowest lower-body
 	/// vertex on the midline). LimbEnvelope starts below it.</summary>
 	internal float CrotchS = FoldDefault;
 
@@ -945,7 +1002,7 @@ internal sealed class SbLowerTissue
 	/// vertices a few centimetres apart, so a motion that starts or stops
 	/// within a ring or two is drawn as a corner in the outline.
 	///
-	/// 1.0.2: the joints hold the flesh. On calves and arms the motion builds
+	/// The joints hold the flesh. On calves and arms the motion builds
 	/// up over a quarter of the length from each joint (knee, ankle, elbow,
 	/// wrist, shoulder) and is full only in the middle; on the thigh it builds
 	/// up over about a third below the gluteal fold, is lifted a little on the
@@ -971,19 +1028,19 @@ internal sealed class SbLowerTissue
 	}
 
 	/// <summary>Share of the butt's inward motion kept, by the butt's style
-	/// or its "Pressed in" slider (1.0.9 / 1.0.11).</summary>
+	/// or its "Pressed in" slider.</summary>
 	internal float ButtInward = 0.6f;
 
-	/// <summary>x the skin ceiling, butt and thigh (1.0.11 "Reach").</summary>
+	/// <summary>x the skin ceiling, butt and thigh ("Reach").</summary>
 	internal float ButtReach = 1f;
 
 	internal float ThighReach = 1f;
 
-	/// <summary>1.0.11: the butt's ceiling, as a share of its radius. The
+	/// <summary>The butt's ceiling, as a share of its radius. The
 	/// limb ceiling (SkinLimitAt) grows from the still skin, and the crotch
-	/// midline counts as still: the cheeks right beside the cleft got ~1 cm,
-	/// sat on it at every swing and flipped between two places, while the
-	/// outer hip, farther from the midline, moved more than the cheeks.</summary>
+	/// midline counts as still: from it alone the cheeks right beside the
+	/// cleft would get ~1 cm, sit on it at every swing and flip between two
+	/// places, while the outer hip moved more than the cheeks.</summary>
 	internal const float ButtCeilShare = 0.45f;
 
 	/// <summary>Extra share of the lattice motion on the lower thigh.</summary>
@@ -1562,9 +1619,9 @@ internal sealed class SbLowerTissue
 					}
 				}
 			}
-			// 1.0.11: the butt is held only right at the cleft (3 cm), not over
-			// the 14 cm that keeps the crotch still in front - the cheeks were
-			// moving at about half while the outer hip moved fully.
+			// The butt is held only right at the cleft (3 cm), not over
+			// the 14 cm that keeps the crotch still in front - the cheeks would
+			// move at about half while the outer hip moves fully.
 			float bShare = 0f;
 			if (!ArmMode && Segment == 0)
 			{
@@ -1574,9 +1631,8 @@ internal sealed class SbLowerTissue
 				{
 					// ButtWeight is by height only (everything above the fold,
 					// front included); the cleft rule is for the cheeks - the
-					// back. 1.0.11 used ButtWeight alone and freed the front
-					// crotch and the inner thigh tops: skin through shorts and
-					// tights.
+					// back. ButtWeight alone would free the front crotch and the
+					// inner thigh tops: skin through shorts and tights.
 					int nd = list12[nk];
 					bs += ButtWeight[nd] * Smooth(0.55f, 0.9f, OwnerBack[nd]) * list13[nk];
 					ws += list13[nk];
@@ -1624,6 +1680,8 @@ internal sealed class SbLowerTissue
 		kN = new float[N];
 		uLim = new float[N];
 		gainArr = new float[N];
+		pushDir = new float[N * 3];
+		thighOwn = new float[N];
 		impactArr = new float[N];
 		riseStop = new float[N];
 		gravityArr = new float[N];
@@ -2221,7 +2279,7 @@ internal sealed class SbLowerTissue
 		}
 	}
 
-	/// <summary>Resting (IsvratJelly 1.11): the tissue has settled, nothing
+	/// <summary>Resting: the tissue has settled, nothing
 	/// moves the body and nothing touches it - Step is skipped (it is the
 	/// costly part: 3 substeps x 4 constraint passes over ~550 nodes). The
 	/// skin keeps its settled shape (sag included). It wakes in the same frame
@@ -2693,6 +2751,13 @@ internal sealed class SbLowerTissue
 				float num125 = (enabled ? num123 : 0f);
 				driveArr[num85] = num124 + num125;
 				gainArr[num85] = num118 * num82 * num124 + num119 * num82 * num125;
+				// The thigh's own share of the node (none on the butt, the calf
+				// and the arms) takes the thigh's push by direction.
+				float thighShare = (!ArmMode && Segment == 0) ? Clamp(1f - num123, 0f, 1f) : 0f;
+				pushDir[num85 * 3] = 1f + (ThighPushLateral - 1f) * thighShare;
+				pushDir[num85 * 3 + 1] = 1f;
+				pushDir[num85 * 3 + 2] = 1f + (ThighPushForward - 1f) * thighShare;
+				thighOwn[num85] = thighShare;
 				impactArr[num85] = num43;
 				gravityArr[num85] = num42 * num82 * (num124 + num125);
 				float num126 = (flag2 ? num65 : num66) * (flag2 ? 1f : num67);
@@ -2905,9 +2970,9 @@ internal sealed class SbLowerTissue
 	private float[] cW;
 
 	/// <summary>
-	/// Contact (IsvratJelly 1.9). Tested on the SKIN, not on the lattice
-	/// nodes: on calves and arms the outer layer sits 1-2 cm under the skin, so
-	/// a node-based test (1.8) only fired once a body was already deep inside.
+	/// Contact. Tested on the SKIN, not on the lattice nodes: on calves and
+	/// arms the outer layer sits 1-2 cm under the skin, so a node-based test
+	/// would fire only once a body was already deep inside.
 	/// Every skin vertex inside a capsule of a touching body (the character's
 	/// own hands, forearms and feet, every part of the other characters) asks to
 	/// be pushed out; each lattice node driving it moves by the weighted mean of
@@ -2955,8 +3020,11 @@ internal sealed class SbLowerTissue
 		num5 += num8;
 		num6 += num8;
 		num7 += num8;
-		float num9 = 1f - (float)Math.Exp((0f - dt) * 18f);
-		float num10 = 0.01f * units;
+		// Contact > Give way: the catch-up rate (18/s) and the step per
+		// frame (1 cm) both scale with it.
+		float giveWay = SbMain.ContactGiveWay;
+		float num9 = 1f - (float)Math.Exp((0f - dt) * 18f * giveWay);
+		float num10 = 0.01f * units * giveWay;
 		float numCap = 2f * units;
 		float num11 = deepM * units;
 		bool flag = false;
@@ -3490,9 +3558,10 @@ internal sealed class SbLowerTissue
 				float num7 = 0f - gainLP[l];
 				float num8 = gravityArr[l];
 				SbV3 sbV = accLP2[l];
-				velocity[l].x += (accel[l].x * num6 + sbV.x * num7 + load[l].x * num8) * num;
-				velocity[l].y += (accel[l].y * num6 + sbV.y * num7 + load[l].y * num8) * num;
-				velocity[l].z += (accel[l].z * num6 + sbV.z * num7 + load[l].z * num8) * num;
+				int pd = l * 3;
+				velocity[l].x += ((accel[l].x * num6 + sbV.x * num7) * pushDir[pd] + load[l].x * num8) * num;
+				velocity[l].y += ((accel[l].y * num6 + sbV.y * num7) * pushDir[pd + 1] + load[l].y * num8) * num;
+				velocity[l].z += ((accel[l].z * num6 + sbV.z * num7) * pushDir[pd + 2] + load[l].z * num8) * num;
 				u[l].x += velocity[l].x * num;
 				u[l].y += velocity[l].y * num;
 				u[l].z += velocity[l].z * num;
@@ -3797,6 +3866,23 @@ internal sealed class SbLowerTissue
 				}
 			}
 		}
+		// Rest calming (RestDelay): once the body has been still for a
+		// while, what is left of the thigh's swing is braked to a stop.
+		// It only takes speed away, so it can never push the flesh.
+		stillTime = (LastIntensity < RestQuiet) ? (stillTime + dt) : 0f;
+		float calm = Smooth(RestDelay, RestDelay + RestRamp, stillTime);
+		if (calm > 0f)
+		{
+			float brake = RestBrake * calm * dt;
+			for (int ci = 0; ci < N; ci++)
+			{
+				float own = thighOwn[ci];
+				if (own > 0f && array[ci] != 0f)
+				{
+					velocity[ci] = velocity[ci] * (float)Math.Exp((0f - brake) * own);
+				}
+			}
+		}
 		for (int num119 = 0; num119 < N; num119++)
 		{
 			if (array[num119] != 0f && relaxShare[num119] != 0f)
@@ -3954,8 +4040,9 @@ internal sealed class SbLowerTissue
 			{
 				float b = part[i];
 				float gain = SbStyle.ThighGain + (1f - SbStyle.ThighGain) * b;
+				float ceil = SbStyle.ThighCeilGain + (1f - SbStyle.ThighCeilGain) * b;
 				num7 *= gain;
-				limit *= gain * (ThighReach + (ButtReach - ThighReach) * b);
+				limit *= ceil * (ThighReach + (ButtReach - ThighReach) * b);
 			}
 			else
 			{

@@ -4,8 +4,8 @@ Referenced assemblies:
   mscorlib 2.0.0.0
   System.Core 3.5.0.0
   UnityEngine 0.0.0.0
-  0Harmony 2.9.0.0
   BepInEx 5.4.23.5
+  0Harmony 2.9.0.0
   Assembly-CSharp 0.0.0.0
   System 2.0.0.0
   KKAPI 1.48.1.0
@@ -32,6 +32,7 @@ Namespaces used from other assemblies:
   HarmonyLib  [0Harmony]
   KKAPI  [KKAPI]
   KKAPI.Chara  [KKAPI]
+  KKAPI.Maker  [KKAPI]
   KKAPI.Studio  [KKAPI]
   KKAPI.Studio.SaveLoad  [KKAPI]
   KKAPI.Utilities  [KKAPI]

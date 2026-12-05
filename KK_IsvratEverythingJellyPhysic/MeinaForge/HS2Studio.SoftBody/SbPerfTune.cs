@@ -5,7 +5,7 @@ using System.Text;
 namespace HS2Studio.SoftBody;
 
 /// <summary>
-/// Release 1.0 optimisation: the knobs that decide what the mesh engine costs,
+/// Optimisation: the knobs that decide what the mesh engine costs,
 /// in one place, changeable live through the self-test ("tune key value") so
 /// they can be measured without restarting Studio. The values here are the
 /// shipped defaults.
@@ -13,25 +13,25 @@ namespace HS2Studio.SoftBody;
 internal static class SbPerfTune
 {
 	/// <summary>Breast volume rate, Hz; 0 = the material's own (120-180).
-	/// Balanced (1.0.8): 120 - two substeps a frame instead of three (the
-	/// breast was about half of the mesh engine's cost per character in
+	/// Balanced: 120 - two substeps a frame instead of three (the
+	/// breast is about half of the mesh engine's cost per character in
 	/// motion). Contact pushes still raise it while they act
 	/// (SbVolumeCore.ExternalHz). Set by Mode.</summary>
 	internal static float VolumeHz = 120f;
 
-	/// <summary>1.0.12: the mesh flesh of a character runs every Nth frame -
+	/// <summary>The mesh flesh of a character runs every Nth frame -
 	/// StrideFar when it is not in a close-up (its body smaller than the
 	/// view's height), StrideNear in a close-up. The skipped frames keep the
 	/// last shape (it rides with the bones), the next solve covers all the
 	/// time since. Clothes always follow on the frames the flesh is solved
-	/// (1.0.10's "clothes every other frame" froze tights on the legs).
+	/// (clothes skipping frames of their own would freeze tights on the legs).
 	/// Set by Mode.</summary>
 	internal static int StrideFar = 2;
 
 	internal static int StrideNear = 1;
 
-	/// <summary>Performance in the window's settings (1.0.12: ~10x apart -
-	/// the user saw no difference between the 1.0.10 modes).
+	/// <summary>Performance in the window's settings (the modes are about
+	/// 10x apart, so the difference shows).
 	/// 0 Quality: every part at its own rate (3 substeps), every frame.
 	/// 1 Balanced (default): breasts 120 Hz, legs/arms 100 Hz with 3 passes
 	///   (2 substeps), every 2nd frame unless in a close-up - about a third

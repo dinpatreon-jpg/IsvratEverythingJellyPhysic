@@ -4,7 +4,7 @@ using System.Collections.Generic;
 namespace HS2Studio.SoftBody;
 
 /// <summary>
-/// Every picture of the window (1.0.2): one pictogram per body zone and per
+/// Every picture of the window: one pictogram per body zone and per
 /// body area, the engine marks, the slider marks and the buttons.
 ///
 /// Notation of the zone pictograms: the zone's own part is solid, the body

@@ -162,16 +162,16 @@ internal static class SbShellAsync
 
 		private void StartHelpers(SbShellAsyncJob job, ref int started)
 		{
-			// Release 1.0: every cage region goes into one queue that this lane
-			// and its helpers take from (was: one fixed region per helper, the
-			// rest one after another on the lane - with the C# kernels the lane
-			// carried 6-7 lattices alone). As many helpers as there are regions
+			// Every cage region goes into one queue that this lane and its
+			// helpers take from (one fixed region per helper, the rest on the lane,
+			// would leave the lane 6-7 lattices alone with the C# kernels). As
+			// many helpers as there are regions
 			// beyond the lane's own, up to HelperLimit.
 			int limit = (SbPerfTune.Helpers > 0) ? Math.Min(MaxHelpers, SbPerfTune.Helpers) : HelperLimit;
-			// 1.0.9: one thread budget for all characters. Up to four lanes,
-			// each with up to seven helpers, made 32 threads on 16 cores with
-			// several characters - they slowed each other and pushed the
-			// game's own threads aside. Each running lane now gets its share
+			// One thread budget for all characters. Up to four lanes, each
+			// with up to seven helpers, would make 32 threads on 16 cores with
+			// several characters - slowing each other and pushing the game's
+			// own threads aside. Each running lane gets its share
 			// of the cores (minus the game's main and render threads).
 			int lanes = Math.Max(1, Thread.VolatileRead(ref _inFlight));
 			int share = Math.Max(1, ThreadBudget / lanes) - 1;
@@ -312,7 +312,7 @@ internal static class SbShellAsync
 
 	private static readonly int MaxLanes = Math.Max(1, Math.Min(4, Environment.ProcessorCount / 4));
 
-	// Release 1.0: up to 7 helpers (was 3) - half the logical cores, minus the
+	// Up to 7 helpers - half the logical cores, minus the
 	// lane itself and the main thread's share.
 	private const int MaxHelpers = 7;
 
@@ -322,7 +322,7 @@ internal static class SbShellAsync
 	/// the game's main and render threads.</summary>
 	private static readonly int ThreadBudget = Math.Max(2, Environment.ProcessorCount - 2);
 
-	/// <summary>1.0.10: every thread of this plugin runs below the game's
+	/// <summary>Every thread of this plugin runs below the game's
 	/// own: when the cores are busy, the game's main and render threads go
 	/// first (a frame waits for them, while the flesh is pipelined and may
 	/// finish a little later).</summary>

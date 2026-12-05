@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using BepInEx.Configuration;
 using ExtensibleSaveFormat;
 using KKAPI;
 using KKAPI.Chara;
@@ -46,7 +47,7 @@ namespace KK_BellyThighPhysics
         public const int GroupCount = 27;
         // v7 only appends the Pelvis zone; the stride is unchanged, so v6 cards
         // still load and simply keep the new zone's defaults.
-        // v8 (MeinaJelly) adds the per-zone tissue settings under the key "t";
+        // v8 adds the per-zone tissue settings under the key "t";
         // the "s" array keeps its v6+ layout, so v7 cards load unchanged.
         public const int SettingsVersion = 8;
     }
@@ -184,7 +185,7 @@ namespace KK_BellyThighPhysics
             /// the game, and the guard is the thing that is wrong.</summary>
             public float AnchorHeldTime;
 
-            // --- MeinaJelly tissue model (JellyTissue) -------------------
+            // --- Tissue model (JellyTissue) -------------------
             /// <summary>Position along the zone's own bone chain, 0 = root,
             /// 1 = tip; -1 when the zone has no chain on this rig.</summary>
             public float ChainT = -1f;
@@ -222,6 +223,14 @@ namespace KK_BellyThighPhysics
             /// straight knee or elbow has none of its own).</summary>
             public Vector3 HingeAxisLocal;
             public bool HasHingeAxis;
+            /// <summary>Knee and elbow flesh: the three joints of its limb (hip,
+            /// knee, ankle / shoulder, elbow, wrist). The flesh may not slide
+            /// along the limb - that reads as the joint stretching.</summary>
+            public Transform LimbTop, LimbMid, LimbLow;
+/// <summary>Debug mode (log): the swing shown last frame (degrees),
+/// how straight the joint was (0..1) and the summed change of the
+/// swing since the last summary.</summary>
+public float DbgAngle, DbgStraight, DbgJitter;
 
             // --- Skin contact (bone engine) -------------------------------
             /// <summary>Skin vertices this bone carries, in its bind space - the
@@ -305,9 +314,10 @@ namespace KK_BellyThighPhysics
 
         // name -> (group, weight)
         // Thigh weights are top-heavy on purpose: cf_s_thigh01 is the upper/inner
-        // thigh where the soft tissue is; cf_s_thigh03 sits at the knee and is
-        // excluded so knees stay rock solid. Pussy bones beyond cf_j_kokan come
-        // from uncensors and are simply skipped when not present.
+        // thigh where the soft tissue is; cf_s_thigh03 sits at the knee and only
+        // rides along with a small share (CarryDefs), so knees stay solid. Pussy
+        // bones beyond cf_j_kokan come from uncensors and are simply skipped when
+        // not present.
         private static readonly object[][] BoneDefs =
         {
             // Belly: lower/front torso. The waist bones deform belly and lower
@@ -330,7 +340,7 @@ namespace KK_BellyThighPhysics
             new object[] { "cf_s_waist02",       JiggleGroup.Pelvis, 1.00f },
 
             new object[] { "cf_s_spine02",       JiggleGroup.Back,   1.00f },
-            // Upper chest: its motion showed above the breasts (1.15.5: 0.6 -> 0.25).
+            // Upper chest: a quarter, or its motion shows above the breasts.
             new object[] { "cf_s_spine03",       JiggleGroup.Back,   0.25f },
 
             new object[] { "cf_s_siri_L",        JiggleGroup.Butt,   1.00f },
@@ -340,9 +350,9 @@ namespace KK_BellyThighPhysics
             // chain (rotations) and BreastPhysicsController only tunes that
             // chain's parameters - neither writes these deform bones, and we only
             // write positions, so this layers on top instead of fighting it.
-            // Weights grow TOWARDS THE TIP. They used to be the other way round,
-            // which put the biggest travel on the base bone: the whole breast slid
-            // as one lump at its root while the tip barely moved - "it shifts at one
+            // Weights grow TOWARDS THE TIP. The other way round would put the
+            // biggest travel on the base bone: the whole breast would slide as one
+            // lump at its root while the tip barely moves - "it shifts at one
             // point near the base". Soft tissue does the opposite, the far end
             // travels furthest, and the graded chain is what reads as jelly.
             new object[] { "cf_s_bust00_L",      JiggleGroup.Breast, 0.15f },
@@ -356,9 +366,9 @@ namespace KK_BellyThighPhysics
 
             new object[] { "cf_s_thigh01_L",     JiggleGroup.Thigh,  1.00f },
             new object[] { "cf_s_thigh01_R",     JiggleGroup.Thigh,  1.00f },
-            // 1.0.1: cf_s_thigh02 / 03 ride cf_s_thigh01 (CarryDefs, 70 / 40 %)
-            // instead of three separate springs - those drifted out of phase and
-            // each sat on its ceiling, which bent the thigh into angular waves.
+            // cf_s_thigh02 / 03 ride cf_s_thigh01 (CarryDefs, 70 / 30 %)
+            // instead of three separate springs - those would drift out of phase,
+            // each sit on its ceiling and bend the thigh into angular waves.
 
             new object[] { "cf_J_CheekLow_s_L",  JiggleGroup.Cheek,  1.00f },
             new object[] { "cf_J_CheekLow_s_R",  JiggleGroup.Cheek,  1.00f },
@@ -407,9 +417,9 @@ namespace KK_BellyThighPhysics
             new object[] { "cf_s_shoulder02_R",  JiggleGroup.Shoulder, 0.80f },
 
             // Hips: the flesh at the hip (cf_s_leg, a leaf no solver reads) and,
-            // since 1.6, the leg root itself. The old freeze of cf_j_thigh00
-            // came from a swing folded into its own base; the ownership test in
-            // ReapplyStored and the swing rail rule that out now.
+            // the leg root itself. A swing folded into its own base would freeze
+            // cf_j_thigh00; the ownership test in ReapplyStored and the swing
+            // rail rule that out.
             new object[] { "cf_s_leg_L",         JiggleGroup.Hips,   1.00f },
             new object[] { "cf_s_leg_R",         JiggleGroup.Hips,   1.00f },
             // The leg root swings, like cf_j_arm00 does for the arm, so the whole
@@ -524,13 +534,15 @@ namespace KK_BellyThighPhysics
             // the flat shelf seen on screen. One rigid piece is what is wanted.
             new object[] { "cf_d_bnip01_L",  "cf_s_bust03_L", 1.00f, true },
             new object[] { "cf_d_bnip01_R",  "cf_s_bust03_R", 1.00f, true },
-            // 1.0.1: the thigh on bones is one piece as well - its middle and its
+            // The thigh on bones is one piece as well - its middle and its
             // knee end ride the upper thigh's offset in phase, fading towards the
-            // knee, so the motion reaches down to the knee without a step.
+            // knee, so the motion reaches down to the knee without a step. The
+            // knee end 30 %: the knee flesh below it (cf_s_kneeB, the calf) has
+            // springs of its own, and a bigger share sheared the knee.
             new object[] { "cf_s_thigh02_L", "cf_s_thigh01_L", 0.70f, true },
             new object[] { "cf_s_thigh02_R", "cf_s_thigh01_R", 0.70f, true },
-            new object[] { "cf_s_thigh03_L", "cf_s_thigh01_L", 0.40f, true },
-            new object[] { "cf_s_thigh03_R", "cf_s_thigh01_R", 0.40f, true },
+            new object[] { "cf_s_thigh03_L", "cf_s_thigh01_L", 0.30f, true },
+            new object[] { "cf_s_thigh03_R", "cf_s_thigh01_R", 0.30f, true },
 
             // Same relationship at the crotch: cf_j_kokan hangs off the JOINT
             // cf_j_waist02, not off cf_s_waist02 (mesh 602) which is what actually
@@ -681,7 +693,7 @@ namespace KK_BellyThighPhysics
             if (l == null || l.Count < 1) return;
             try
             {
-                // Up to 500 %: the window's "Strength max" (1.14.6).
+                // Up to 500 %: the window's "Strength max".
                 MasterGain = Mathf.Clamp(Convert.ToSingle(l[0]), 0f, 5f);
                 for (int i = 0; i < ZoneGain.Length && i + 1 < l.Count; i++)
                     ZoneGain[i] = Mathf.Clamp(Convert.ToSingle(l[i + 1]), 0f, 5f);
@@ -765,6 +777,9 @@ namespace KK_BellyThighPhysics
         /// reads 0.0000 whether it works or not. This peak hold survives the
         /// wobble and is what a bone report can actually be judged on.</summary>
         internal readonly float[] GroupPeak = new float[Jiggle.GroupCount];
+        /// <summary>Largest motion per zone since the last debug summary
+        /// (Debug mode (log), JiggleDriver.DebugSummary).</summary>
+        internal readonly float[] DebugPeak = new float[Jiggle.GroupCount];
         private bool _settingsInitialized;
 
         /// <summary>Every transform referenced by one of this character's
@@ -795,7 +810,7 @@ namespace KK_BellyThighPhysics
             }
         }
 
-        // ---- MeinaJelly: SoftBody parameter model per zone ------------------
+        // ---- SoftBody parameter model per zone ------------------
 
         /// <summary>SoftBody-style settings of every zone (see JellyTissue). The
         /// on/off switch stays in <see cref="GroupOn"/>; Pupil keeps its own
@@ -862,7 +877,6 @@ namespace KK_BellyThighPhysics
         /// scan - both are properties of the rig, not of the settings.</summary>
         private void ComputeChains()
         {
-            for (int g = 0; g < Jiggle.GroupCount; g++) {}
             var byBone = new Dictionary<Transform, JiggleBone>();
             for (int i = 0; i < _bones.Count; i++)
                 if (_bones[i].Bone != null) byBone[_bones[i].Bone] = _bones[i];
@@ -891,7 +905,6 @@ namespace KK_BellyThighPhysics
                 var jb = _bones[i];
                 int g = (int)jb.Group;
                 jb.ChainT = maxDepth[g] > 0 ? depth[i] / (float)maxDepth[g] : -1f;
-                if (maxDepth[g] > 0) {}
                 jb.Bucket = 1;
                 if (jb.Bone != null && root != null)
                 {
@@ -924,23 +937,23 @@ namespace KK_BellyThighPhysics
                 if (zone == null) continue;
                 var s = JellyTissue.Clone(BellyThighPhysicsPlugin.ZoneDefault(g));
                 JellyTissue.Read(zone, s);
-                // Saved before 1.3 had the drag setting: it ran on full drag.
+                // A save without the drag setting runs on full drag.
                 if (!zone.Contains("drag")) s.TissueViscosity = 100f;
-                // Saved before 1.0.1: the breast's old default mobility (92-98 %)
-                // let its bones swing apart; such a breast moves as one now.
+                // A breast saved with 90 % mobility or more lets its bones swing
+                // apart; it moves as one piece instead.
                 if ((JiggleGroup)g == JiggleGroup.Breast && s.InternalMobility >= 90f)
                     s.InternalMobility = JellyTissue.BreastMobility;
-                // Saved at Some / Many before 1.0.3: the stronger levels.
-                // 1.0.15: never on saves that carry styles - a styled zone
-                // (Soft = the old Some level) was turned into Standard.
+                // Older saves at Some / Many: the stronger levels. Never on
+                // saves that carry styles - a styled zone (Soft sits at the Some
+                // level) would be turned into Standard.
                 if (!_styledSave) JellyTissue.UpgradeLevel103(g, s);
-                // Saved at Little / Some: the standard (Many) since 1.0.7.
+                // Saved at Little / Some: up to the standard (Many).
                 if (!_styledSave) JellyTissue.UpgradeToStandard(g, s);
                 Tissue[g] = s;
             }
         }
 
-        // ---- MeinaJelly: hand-over to MeinaForge SoftBody -------------------
+        // ---- Hand-over to MeinaForge SoftBody -------------------
 
         /// <summary>Zones paused this frame because MeinaForge's SoftBody mesh
         /// physics drives the same flesh (Breast / Butt / Thigh). Not saved -
@@ -993,8 +1006,8 @@ namespace KK_BellyThighPhysics
         /// One switch per character for both engines. The character's master is
         /// SoftBody's (saved as character.Enabled, on unless switched off); the
         /// bone engine follows it. A card or a config default with the bones
-        /// off used to load with the whole bone half dead while the header said
-        /// ON (it reads SoftBody's switch) - until "Turn on" was found.
+        /// off would otherwise load with the whole bone half dead while the
+        /// header says ON (it reads SoftBody's switch).
         /// </summary>
         internal void SyncMaster()
         {
@@ -1054,7 +1067,7 @@ namespace KK_BellyThighPhysics
                 GroupCollide[g] = false;
                 Tissue[g] = JellyTissue.Clone(BellyThighPhysicsPlugin.ZoneDefault(g));
             }
-            // Release 1.0: breasts and butt start with the game's own physics
+            // Breasts and butt start with the game's own physics
             // (DynamicBone) - the plugin takes them only when the user ticks
             // "plugin physics" for them.
             GroupOn[(int)JiggleGroup.Breast] = false;
@@ -1084,7 +1097,8 @@ namespace KK_BellyThighPhysics
             }
         }
 
-        /// <summary>Serialize all per-character settings to a flat float array (format v5).</summary>
+        /// <summary>Serialize all per-character settings to a flat float array
+        /// (Jiggle.SettingsVersion: 11 values per zone).</summary>
         internal float[] ExportSettingsArray()
         {
             var arr = new float[1 + Jiggle.GroupCount * 11];
@@ -1142,15 +1156,15 @@ namespace KK_BellyThighPhysics
                 if (stride >= 11)
                     GroupCollide[g] = Convert.ToSingle(raw[11 + g * stride]) > 0.5f;
 
-                // MeinaJelly: the old spring values of this zone, expressed in
-                // the tissue model (same motion). Data saved by MeinaJelly
+                // The zone's EverythingJelly spring values, expressed in the
+                // tissue model (same motion). Data saved with tissue settings
                 // carries the tissue itself, which then overrides this.
                 if (g != (int)JiggleGroup.Pupil)
                     Tissue[g] = JellyTissue.FromLegacy(g, GroupAmp[g], GroupStiff[g], GroupDamp[g], GroupRigid[g]);
             }
         }
 
-        /// <summary>1.0.14: the card had this plugin's data when it loaded, or
+        /// <summary>The card had this plugin's data when it loaded, or
         /// physics was switched on for the character in this session.</summary>
         private bool _hadOwnData;
 
@@ -1158,7 +1172,7 @@ namespace KK_BellyThighPhysics
 
         protected override void OnCardBeingSaved(GameMode currentGameMode)
         {
-            // 1.0.14: a character this plugin never touched keeps its card as
+            // A character this plugin never touched keeps its card as
             // it was - no data block is added.
             if (SimEnabled) EverEnabled = true;
             if (!EverEnabled && !_hadOwnData) return;
@@ -1171,6 +1185,21 @@ namespace KK_BellyThighPhysics
             data.data["zst"] = styles;
             data.data["bsr"] = SbStyle.BreastRevision;
             SetExtendedData(data);
+            // The same settings under the other data id would only duplicate
+            // them in the card.
+            var file = ChaFileControl;
+            if (file != null && ExtendedSave.GetExtendedDataById(file, BellyThighPhysicsPlugin.LegacyDataId) != null)
+                ExtendedSave.SetExtendedDataById(file, BellyThighPhysicsPlugin.LegacyDataId, null);
+        }
+
+        /// <summary>The character's bone-zone data: under the plugin's data id,
+        /// or else under the legacy one (cards saved with it load the same).</summary>
+        private PluginData ReadOwnData()
+        {
+            var data = GetExtendedData();
+            if (data != null) return data;
+            var file = KKAPI.Maker.MakerAPI.LastLoadedChaFile ?? ChaFileControl;
+            return file == null ? null : ExtendedSave.GetExtendedDataById(file, BellyThighPhysicsPlugin.LegacyDataId);
         }
 
         protected override void OnReload(GameMode currentGameMode, bool maintainState)
@@ -1192,8 +1221,19 @@ namespace KK_BellyThighPhysics
             SetupBones();
             // Head, hair and uncensor bodies finish loading asynchronously after
             // OnReload - rescan shortly after so late bones are picked up too.
+            RestartRescan();
+        }
+
+        /// <summary>The delayed rescan from the start. Stopping the
+        /// coroutines also stops a queued hard repair: it is queued again, or
+        /// its flag would stay set and no repair would ever run again.</summary>
+        private void RestartRescan()
+        {
+            bool repairPending = _hardRepairQueued;
             StopAllCoroutines();
+            _hardRepairQueued = false;
             StartCoroutine(DelayedRescan());
+            if (repairPending) RequestHardRepair();
         }
 
         private System.Collections.IEnumerator DelayedRescan()
@@ -1217,24 +1257,23 @@ namespace KK_BellyThighPhysics
             // new rest pose. Stay off the skeleton until that has settled, then
             // re-anchor on the new pose.
             JiggleDriver.SuspendFor(1.5f);
-            StopAllCoroutines();
-            StartCoroutine(DelayedRescan());
+            RestartRescan();
         }
 
         private bool TryLoadSettings()
         {
             try
             {
-                var data = GetExtendedData();
+                var data = ReadOwnData();
                 _hadOwnData = data != null && data.data != null && data.data.Count > 0;
                 if (data == null || !data.data.ContainsKey("s")) return false;
                 var raw = data.data["s"] as System.Collections.IList;
                 if (raw == null || raw.Count < 5) return false;
 
-                // Older versions saved fewer groups and fewer fields per group -
+                // Older saves carry fewer groups and fewer fields per group -
                 // read what's there, keep defaults for the rest.
                 ImportSettingsArray(raw, data.version);
-                // MeinaJelly 1.1+: the zones' tissue settings themselves.
+                // The zones' tissue settings themselves (key "t").
                 object tissue;
                 _styledSave = data.data.ContainsKey("zst");
                 if (data.data.TryGetValue("t", out tissue))
@@ -1252,10 +1291,9 @@ namespace KK_BellyThighPhysics
                         try { ZoneStyle[i] = Mathf.Clamp(Convert.ToInt32(sl[i]), 0, 2); } catch { }
                     }
                 }
-                // 1.0.16: the breast styles were made anew - a breast saved
-                // under an older revision takes its style's new settings.
-                // Revision 4: Standard is revision 3's Realistic and Realistic
-                // the strong one; Soft is the same since revision 3.
+                // A breast saved under an older styles revision ("bsr") takes
+                // its style's current settings - a Soft breast only below
+                // revision 3, the last one that changed Soft.
                 int breast = (int)JiggleGroup.Breast;
                 object rev;
                 int savedRevision = 0;
@@ -1292,7 +1330,7 @@ namespace KK_BellyThighPhysics
             base.OnDestroy();
         }
 
-        // Release 1.0: either this plugin moves the breasts / butt or the game's
+        // Either this plugin moves the breasts / butt or the game's
         // own DynamicBone does, never both. While the BONE zone runs (the mesh
         // engine pauses DynamicBone itself), the game's DynamicBone for that part
         // is paused; it gets its previous state back the moment the zone stops.
@@ -1484,10 +1522,10 @@ namespace KK_BellyThighPhysics
         /// Hard repair. Asks the GAME to rebuild the deform bones from its own
         /// shape data, then re-anchors on that.
         ///
-        /// This exists because "repair" used to mean "rescan", and a rescan simply
+        /// This exists because a plain rescan simply
         /// records whatever pose is on the character right now - including a
-        /// corrupted one. It then defended that corrupted pose as if it were
-        /// correct, which is why a broken character could not be fixed by any
+        /// corrupted one. It would then defend that corrupted pose as if it were
+        /// correct, and a broken character could not be fixed by any
         /// button. The game's own shape data is the only trustworthy reference.
         /// </summary>
         private bool _hardRepairQueued;
@@ -1563,10 +1601,10 @@ namespace KK_BellyThighPhysics
             if (cand.Count == 0) return;
             var lookup = ResolveBones(cand);
 
-            // 1.0.14: face zones drive only bones the head's face mesh (brows:
-            // or its brow mesh) actually hangs on. Heads are never changed -
-            // 1.0.11-1.0.13 rebound the face and brow meshes of headmods and
-            // lost characters their eyebrows. A face bone nothing on the face
+            // Face zones drive only bones the head's face mesh (brows:
+            // or its brow mesh) actually hangs on. Heads are never changed:
+            // rebinding the face and brow meshes of headmods would cost
+            // characters their eyebrows. A face bone nothing on the face
             // hangs on stays still (it would only move the nose and eye lines
             // off a face that cannot move).
             HashSet<Transform> faceSkin, browSkin;
@@ -1584,7 +1622,7 @@ namespace KK_BellyThighPhysics
             if (adapted > 0 || stillFace > 0)
                 BellyThighPhysicsPlugin.Log?.LogInfo("[IsvratJelly] " + CharaName + ": face zones fitted to this head by bone names - "
                     + adapted + " bone(s) found by name, " + stillFace + " face bone(s) the face mesh does not hang on left still.");
-            // 1.0.11: uncensors name their crotch bones differently
+            // Uncensors name their crotch bones differently
             // (cf_J_Vagina_L.001 ... .005 on some bodies): every other
             // cf_J_Vagina* bone joins the Pussy zone too.
             foreach (var kv in lookup)
@@ -1791,8 +1829,7 @@ namespace KK_BellyThighPhysics
         {
             if (_rigDumped) return;
             _rigDumped = true;
-            if (!force && (BellyThighPhysicsPlugin.VerboseLog == null
-                           || !BellyThighPhysicsPlugin.VerboseLog.Value)) return;
+            if (!force && !MeinaForge.MfLog.On) return;
 
             var weights = ComputeSkinWeights();
             var sb = new System.Text.StringBuilder();
@@ -1860,8 +1897,8 @@ namespace KK_BellyThighPhysics
 
         /// <summary>
         /// Base swing rail in degrees, before Weight and the per-axis slider widen
-        /// it. These used to be 4-5 degrees, which a limb's real lag exceeds on any
-        /// brisk move - the joint then sat in saturation permanently. In saturation
+        /// it. A limb's real lag would exceed a 4-5 degree rail on any
+        /// brisk move - the joint would sit in saturation permanently. In saturation
         /// `tanh` returns the rail whatever the input is, so turning the strength up
         /// could not add travel; it only made the joint cross the same two extremes
         /// faster, and the stuck-at-the-rail watchdog bled it back in between. That
@@ -2001,10 +2038,29 @@ namespace KK_BellyThighPhysics
         /// to bend like one (see JiggleDriver.HingeFrame).</summary>
         private static void SetupHinge(JiggleBone jb)
         {
-            if (jb == null || !jb.Rotational || jb.Bone == null) return;
+            if (jb == null || jb.Bone == null) return;
             string n = jb.Bone.name;
             jb.Side = n.EndsWith("_R") ? 1 : 0;
             string sfx = jb.Side == 1 ? "_R" : "_L";
+            if (!jb.Rotational)
+            {
+                // Knee and elbow flesh: find the limb it sits on.
+                if (n.StartsWith("cf_s_kneeB_"))
+                {
+                    jb.LimbTop = FindUp(jb.Bone, "cf_j_thigh00_");
+                    jb.LimbMid = FindDescendant(jb.LimbTop, "cf_j_leg01" + sfx);
+                    jb.LimbLow = FindDescendant(jb.LimbMid, "cf_j_leg03" + sfx);
+                }
+                else if (n.StartsWith("cf_s_elbo"))
+                {
+                    jb.LimbTop = FindUp(jb.Bone, "cf_j_arm00_");
+                    jb.LimbMid = FindDescendant(jb.LimbTop, "cf_j_forearm01" + sfx);
+                    jb.LimbLow = FindDescendant(jb.LimbMid, "cf_j_hand" + sfx);
+                }
+                if (jb.LimbTop == null || jb.LimbMid == null || jb.LimbLow == null)
+                    jb.LimbTop = jb.LimbMid = jb.LimbLow = null;
+                return;
+            }
             if (n.StartsWith("cf_j_leg01_"))
             {
                 jb.Hinge = 1;
@@ -2101,12 +2157,11 @@ namespace KK_BellyThighPhysics
         /// while this plugin writes only localPosition - so the two do NOT
         /// conflict and FK bones are simulated normally.
         ///
-        /// Skipping them is therefore opt-in. It used to be unconditional, and
-        /// that had a nasty side effect: loading a scene where FK was already
-        /// enabled marked those bones at scan time and killed a large part of the
-        /// physics, while a freshly added character (FK enabled later, no rescan)
-        /// kept working - exactly the "half the physics is dead only in saved
-        /// scenes" report.
+        /// Skipping them is therefore opt-in. Unconditional, it would have a
+        /// nasty side effect: loading a scene where FK was already enabled would
+        /// mark those bones at scan time and kill a large part of the physics,
+        /// while a freshly added character (FK enabled later, no rescan) kept
+        /// working - "half the physics is dead only in saved scenes".
         /// </summary>
         private void MarkStudioFkBones()
         {
@@ -2629,9 +2684,94 @@ namespace KK_BellyThighPhysics
     }
 
     /// <summary>
+    /// The settings a scene brings along hold only while that scene is open.
+    /// The user's own values are noted before the first scene changes them and
+    /// come back with a new scene, a scene without such settings, and when the
+    /// game closes - so a scene never rewrites the user's config for good.
+    /// A setting changed by hand while a scene is open is the user's own from
+    /// then on.
+    /// </summary>
+    internal static class JellySceneSettings
+    {
+        private static readonly Dictionary<ConfigEntryBase, object> _own = new Dictionary<ConfigEntryBase, object>();
+        private static readonly Dictionary<ConfigEntryBase, object> _sceneSet = new Dictionary<ConfigEntryBase, object>();
+
+        /// <summary>The bone engine's settings a scene carries (the master
+        /// switch is not one of them: a scene never switches the engine off).</summary>
+        internal static List<ConfigEntryBase> BoneEntries()
+        {
+            return new List<ConfigEntryBase>
+            {
+                BellyThighPhysicsPlugin.MaxOffset, BellyThighPhysicsPlugin.Gravity,
+                BellyThighPhysicsPlugin.AxisLimitX, BellyThighPhysicsPlugin.AxisLimitY, BellyThighPhysicsPlugin.AxisLimitZ,
+                BellyThighPhysicsPlugin.UseColliders, BellyThighPhysicsPlugin.CollisionRadius, BellyThighPhysicsPlugin.ColliderSize,
+                BellyThighPhysicsPlugin.RevertMode, BellyThighPhysicsPlugin.ReapplyBeforeRender,
+                BellyThighPhysicsPlugin.SelfHeal, BellyThighPhysicsPlugin.ForeignBackoff,
+                BellyThighPhysicsPlugin.SkipStudioFkBones, BellyThighPhysicsPlugin.PupilMirror,
+            };
+        }
+
+        /// <summary>Before a scene's settings go in: note the user's own.</summary>
+        internal static void Remember(List<ConfigEntryBase> entries)
+        {
+            foreach (var e in entries)
+            {
+                if (e == null) continue;
+                object set;
+                if (_sceneSet.TryGetValue(e, out set) && !Equals(e.BoxedValue, set))
+                    _own[e] = e.BoxedValue; // changed by hand since: the user's own now
+                else if (!_own.ContainsKey(e))
+                    _own[e] = e.BoxedValue;
+            }
+        }
+
+        /// <summary>After a scene's settings went in: what the scene set.</summary>
+        internal static void Record(List<ConfigEntryBase> entries)
+        {
+            foreach (var e in entries)
+                if (e != null) _sceneSet[e] = e.BoxedValue;
+        }
+
+        /// <summary>Runs an import without writing the config files: the
+        /// scene's values are for this session only.</summary>
+        internal static void Quietly(List<ConfigEntryBase> entries, Action import)
+        {
+            var files = new List<ConfigFile>();
+            foreach (var e in entries)
+                if (e != null && e.ConfigFile != null && e.ConfigFile.SaveOnConfigSet && !files.Contains(e.ConfigFile))
+                    files.Add(e.ConfigFile);
+            foreach (var f in files) f.SaveOnConfigSet = false;
+            try { import(); }
+            finally { foreach (var f in files) f.SaveOnConfigSet = true; }
+        }
+
+        /// <summary>The user's own values back (those not changed by hand
+        /// since the scene set them).</summary>
+        internal static void RestoreOwn()
+        {
+            if (_own.Count == 0) { _sceneSet.Clear(); return; }
+            foreach (var kv in _own)
+            {
+                try
+                {
+                    object set;
+                    if (_sceneSet.TryGetValue(kv.Key, out set) && Equals(kv.Key.BoxedValue, set)
+                        && !Equals(kv.Key.BoxedValue, kv.Value))
+                        kv.Key.BoxedValue = kv.Value;
+                }
+                catch { }
+            }
+            _own.Clear();
+            _sceneSet.Clear();
+            BellyThighPhysicsPlugin.Diag("the user's own global settings are back");
+        }
+    }
+
+    /// <summary>
     /// Stores the global (EXTENDED) settings inside the studio scene, so a scene
-    /// opens with the same feel it was saved with. Per-character settings are
-    /// saved separately, in each character's own extended data.
+    /// opens with the same feel it was saved with (for as long as it is open -
+    /// see JellySceneSettings). Per-character settings are saved separately, in
+    /// each character's own extended data.
     /// </summary>
     public class JellySceneController : KKAPI.Studio.SaveLoad.SceneCustomFunctionController
     {
@@ -2647,6 +2787,8 @@ namespace KK_BellyThighPhysics
                 if (x != null) data.data["x"] = x;
             }
             SetExtendedData(data);
+            if (ExtendedSave.GetSceneExtendedDataById(BellyThighPhysicsPlugin.LegacyDataId) != null)
+                ExtendedSave.SetSceneExtendedDataById(BellyThighPhysicsPlugin.LegacyDataId, null);
             BellyThighPhysicsPlugin.Diag("global settings written into the scene");
         }
 
@@ -2654,20 +2796,35 @@ namespace KK_BellyThighPhysics
             KKAPI.Utilities.ReadOnlyDictionary<int, Studio.ObjectCtrlInfo> loadedItems)
         {
             var log = BellyThighPhysicsPlugin.Log;
-            if (operation == KKAPI.Studio.SaveLoad.SceneOperationKind.Clear) return;
+            // Another scene merged into this one: this scene's settings stay.
+            if (operation == KKAPI.Studio.SaveLoad.SceneOperationKind.Import) return;
             try
             {
-                var data = GetExtendedData();
-                if (data == null || !data.data.ContainsKey("g"))
+                if (operation == KKAPI.Studio.SaveLoad.SceneOperationKind.Clear)
                 {
-                    BellyThighPhysicsPlugin.Diag("scene carries no global settings (saved before v3.24) - keeping current ones");
+                    JellySceneSettings.RestoreOwn();
                     return;
                 }
-                BellyThighPhysicsPlugin.ImportGlobals(data.data["g"] as System.Collections.IList);
-                object extras;
-                if (MeinaForge.MfPlugin.ForgeRunning && data.data.TryGetValue("x", out extras))
-                    MeinaForge.ForgeHost.ImportExtras(extras as System.Collections.IDictionary);
-                BellyThighPhysicsPlugin.Diag("global settings restored from the scene");
+                var data = GetExtendedData()
+                    ?? ExtendedSave.GetSceneExtendedDataById(BellyThighPhysicsPlugin.LegacyDataId);
+                if (data == null || !data.data.ContainsKey("g"))
+                {
+                    JellySceneSettings.RestoreOwn();
+                    BellyThighPhysicsPlugin.Diag("scene carries no global settings - the user's own ones");
+                    return;
+                }
+                var entries = JellySceneSettings.BoneEntries();
+                if (MeinaForge.MfPlugin.ForgeRunning) entries.AddRange(MeinaForge.ForgeHost.ExtraEntries());
+                JellySceneSettings.Remember(entries);
+                JellySceneSettings.Quietly(entries, () =>
+                {
+                    BellyThighPhysicsPlugin.ImportGlobals(data.data["g"] as System.Collections.IList);
+                    object extras;
+                    if (MeinaForge.MfPlugin.ForgeRunning && data.data.TryGetValue("x", out extras))
+                        MeinaForge.ForgeHost.ImportExtras(extras as System.Collections.IDictionary);
+                });
+                JellySceneSettings.Record(entries);
+                BellyThighPhysicsPlugin.Diag("global settings taken from the scene (for as long as it is open)");
             }
             catch (Exception e)
             {
@@ -2798,8 +2955,8 @@ namespace KK_BellyThighPhysics
         /// that revert records the swung joint rotations the skin was drawn with.</summary>
         private static bool _captureRender;
 
-        /// <summary>Self-test switches. ShowSwings off = the 1.13.1 behaviour
-        /// (accessories drawn without the joint swing). ProbeDeg != 0 lays a fixed
+        /// <summary>Self-test switches. ShowSwings off = accessories drawn
+        /// without the joint swing. ProbeDeg != 0 lays a fixed
         /// swing of that many degrees on ProbeBone, so the effect is visible in a
         /// still screenshot.</summary>
         internal static bool ShowSwings = true;
@@ -2873,14 +3030,13 @@ namespace KK_BellyThighPhysics
         // together so the Weight slider keeps covering the same relative range.
         private const float EyeUvScale = 6f;
         private const float EyeUvMax = 0.0216f;
-        // 1.14.8: 0.5; 1.15.0: half again; 1.15.7: half again, every preset.
-        // Release 1.0: eyes x0.5 and the whole face x0.5 again -> 0.03125.
+        // Share of the eye motion that is drawn: 1/32, every preset - the
+        // eyes read as overdone at anything more.
         private const float EyeDrawScale = 0.03125f;
         // Pupil grows/shrinks with the tremble (applied to the eye texture scale).
         private const float EyePulseMax = 1.74f;
         private const float EyeSquashMax = 2.10f;
-        // 1.0.2: share of the pupil pulse and squash that is drawn (x0.3, about
-        // 3x weaker than 1.0.1 and the pre-1.14.8 pupil).
+        // Share of the pupil pulse and squash that is drawn (x0.3).
         private const float PupilDrawScale = 0.3f;
 
         /// <summary>
@@ -2926,7 +3082,7 @@ namespace KK_BellyThighPhysics
         private static readonly float[] GroupMaxScale =
         {
             1.00f, // Belly
-            1.00f, // Thigh
+            1.30f, // Thigh - drawn past its ceiling (JellyTissue.DrawnCeiling 1.3)
             0.50f, // Cheek
             1.00f, // Biceps
             1.00f, // Pussy
@@ -3064,7 +3220,7 @@ namespace KK_BellyThighPhysics
                     Vector3 cur = bone.localPosition;
                     // Same ownership test as in RevertAll: if this is basically our
                     // own last write, do NOT adopt it as the game's rest pose -
-                    // that is how the offset used to get baked in and compound.
+                    // otherwise the offset gets baked in and compounds.
                     if (jb.HasLast)
                     {
                         float dO = (cur - jb.LastSetLocal).sqrMagnitude;
@@ -3123,7 +3279,7 @@ namespace KK_BellyThighPhysics
         internal static string LastSimSource = "-";
         internal static string LastError = "";
         /// <summary>When <see cref="LastError"/> was last set. A one-off exception
-        /// used to leave "ERROR:" in the GUI forever; it now clears after 10 s of
+        /// does not leave "ERROR:" in the GUI forever: it clears after 10 s of
         /// clean frames, so the indicator means "failing now".</summary>
         internal static float LastErrorTime = -1000f;
 
@@ -3165,7 +3321,7 @@ namespace KK_BellyThighPhysics
             for (int i = 0; i < Controllers.Count; i++)
             {
                 var c = Controllers[i];
-                // 1.0.14: only characters this plugin has driven. A character it
+                // Only characters this plugin has driven. A character it
                 // was never switched on for is not touched - no bone write, no
                 // shape rebuild.
                 if (c != null && c.ChaControl != null && (c.SimEnabled || c.EverEnabled)) c.RequestHardRepair();
@@ -3201,6 +3357,7 @@ namespace KK_BellyThighPhysics
                 _simWatch.Start();
                 SimulateInner();
                 _simWatch.Stop();
+                if (MeinaForge.MfLog.On) DebugSummary();
                 SimMs += ((float)_simWatch.Elapsed.TotalMilliseconds - SimMs) * 0.05f;
                 SimMsTotal += _simWatch.Elapsed.TotalMilliseconds;
                 if (LastError.Length > 0 && Time.unscaledTime - LastErrorTime > 10f)
@@ -3213,6 +3370,59 @@ namespace KK_BellyThighPhysics
                 ReportError(e);
                 var log = BellyThighPhysicsPlugin.Log;
                 if (log != null) log.LogError("[IsvratJelly] sim failed: " + e);
+            }
+        }
+
+        private static float _nextDebugSummary;
+
+        /// <summary>
+        /// Debug mode (log): every 2 seconds, per character, how far each running
+        /// bone zone moved (peak: flesh in mm, joints in degrees) and, for knees,
+        /// elbows, ankles and finger roots, the swing each joint shows, how straight
+        /// it is and how much its swing changed per second - a twitching joint
+        /// shows a large change at a small swing.
+        /// </summary>
+        private static void DebugSummary()
+        {
+            const float span = 2f;
+            float now = Time.unscaledTime;
+            if (now < _nextDebugSummary) return;
+            _nextDebugSummary = now + span;
+            var log = BellyThighPhysicsPlugin.Log;
+            if (log == null) return;
+            var sb = new System.Text.StringBuilder(1024);
+            for (int ci = 0; ci < Controllers.Count; ci++)
+            {
+                var c = Controllers[ci];
+                if (c == null || c.ChaControl == null || !c.SimEnabled) continue;
+                sb.Length = 0;
+                sb.Append("[IsvratJelly][debug] ").Append(c.ChaControl.name).Append(" zones (peak, 2 s):");
+                for (int g = 0; g < Jiggle.GroupCount; g++)
+                {
+                    if (!c.GroupOn[g] || c.GroupYield[g]) continue;
+                    float p = c.DebugPeak[g];
+                    sb.Append(' ').Append(((JiggleGroup)g).ToString()).Append('=')
+                      .Append(JellyTissue.IsJoint(g) ? p.ToString("0.00") + "deg" : (p * 1000f).ToString("0.0") + "mm");
+                    c.DebugPeak[g] = 0f;
+                }
+                log.LogInfo(sb.ToString());
+                sb.Length = 0;
+                bool any = false;
+                sb.Append("[IsvratJelly][debug] ").Append(c.ChaControl.name).Append(" hinges:");
+                var bones = c.Bones;
+                for (int i = 0; i < bones.Count; i++)
+                {
+                    var jb = bones[i];
+                    if (!jb.Rotational || jb.Hinge == 0 || jb.Bone == null) continue;
+                    if (jb.Hinge == 3 && !jb.Bone.name.Contains("01_")) continue;
+                    any = true;
+                    sb.Append(' ').Append(jb.Bone.name)
+                      .Append(" swing=").Append(jb.DbgAngle.ToString("0.00"))
+                      .Append(" straight=").Append(jb.DbgStraight.ToString("0.00"))
+                      .Append(" change/s=").Append((jb.DbgJitter / span).ToString("0.00"));
+                    jb.DbgJitter = 0f;
+                }
+                if (any) log.LogInfo(sb.ToString());
             }
         }
 
@@ -3389,8 +3599,8 @@ namespace KK_BellyThighPhysics
                 {
                     var cc = c.ChaControl;
                     pantyOn = Worn(cc, 3) || Worn(cc, 5);
-                    // 1.0.12: a bottom (shorts, skirt, trousers) is not always
-                    // skinned to cf_j_kokan - the flesh poked through shorts.
+                    // A bottom (shorts, skirt, trousers) is not always
+                    // skinned to cf_j_kokan - the flesh would poke through shorts.
                     // Under one the whole Pussy zone rests (nothing to see).
                     crotchCovered = Worn(cc, 1);
                 }
@@ -3410,15 +3620,15 @@ namespace KK_BellyThighPhysics
                     int gi = (int)jb.Group;
 
                     if (!c.GroupOn[gi]) { RestoreBone(jb); continue; }
-                    // MeinaJelly: MeinaForge's SoftBody owns this flesh right now.
+                    // MeinaForge's SoftBody owns this flesh right now.
                     if (c.GroupYield[gi]) { RestoreBone(jb); continue; }
                     if (jb.IsUncensorPussy && pantyOn) { RestoreBone(jb); continue; }
                     if (crotchCovered && jb.Group == JiggleGroup.Pussy) { RestoreBone(jb); continue; }
-                    // Release 1.0: strength 0 = not computed at all (the bone
+                    // Strength 0 = not computed at all (the bone
                     // goes back to the game's pose), not computed and zeroed.
                     if (c.GainOf(gi) <= 0.0001f) { RestoreBone(jb); continue; }
 
-                    // MeinaJelly: SoftBody's parameter model (JellyTissue). The
+                    // SoftBody's parameter model (JellyTissue). The
                     // output gain is Motion amount x the bone's own weight x the
                     // root-to-tip motion curve; the spring itself is set up from
                     // the zone's settings inside JellyTissue.Step.
@@ -3456,11 +3666,11 @@ namespace KK_BellyThighPhysics
                     float driftSq = (jb.BaseLocal - jb.ScanPristine).sqrMagnitude;
                     if (driftSq > driftCap * driftCap)
                     {
-                        // THE GUARD HAS TO LET GO. It used to pin the bone to its
-                        // scan anchor every frame with no way out, so an anchor that
-                        // disagreed with the game nailed the part in place for good -
-                        // and only toggling the plugin (which rescans and takes a
-                        // fresh anchor) freed it. Bones that some other tool
+                        // THE GUARD HAS TO LET GO. Pinning the bone to its scan
+                        // anchor every frame with no way out, an anchor that
+                        // disagreed with the game would nail the part in place for
+                        // good - only toggling the plugin (which rescans and takes a
+                        // fresh anchor) would free it. Bones that some other tool
                         // repositions after our scan land here constantly: uncensor
                         // parts that appear late, and anything Better Penetration
                         // moves - which is why the crotch stuck more than anywhere
@@ -3548,7 +3758,6 @@ namespace KK_BellyThighPhysics
                     {
                         jb.Particle = target;
                         jb.Velocity = Vector3.zero; jb.HasPrevTarget = false;
-                        jb.HasPrevTarget = false;
                     }
 
                     // Ceiling x the zone's amount over Some (1..2): Many reaches further.
@@ -3559,10 +3768,11 @@ namespace KK_BellyThighPhysics
                     {
                         // Implicit (trapezoid) oscillator - stable at any frame
                         // time, no substep cap needed. With neutral settings it is
-                        // the old explicit spring exactly (see JellyTissue).
+                        // the EverythingJelly explicit spring exactly (see JellyTissue).
                         JellyTissue.Step(jb, ref c.Dyn[gi], target, charRoot, dt, charScale,
                             gravity + c.GroupGrav[gi], zoneLimit, 1f,
-                            c.MeanX[bucket], c.MeanU[bucket], c.HaveMean[bucket], Vector3.zero);
+                            c.MeanX[bucket], c.MeanU[bucket], c.HaveMean[bucket], Vector3.zero,
+                            LimbAxis(jb));
                         c.AccumulateTissue(jb, gi, bucket);
                     }
 
@@ -3608,10 +3818,10 @@ namespace KK_BellyThighPhysics
                                 float dsq = d.sqrMagnitude;
                                 if (dsq < r * r && dsq > 1e-12f)
                                 {
-                                    // Soft contact. The flesh used to be put on the
-                                    // collider's surface in one frame - centimetres at
-                                    // once, which against the zone ceiling read as a
-                                    // teleport between "pushed" and "free". Now it is
+                                    // Soft contact. Put on the collider's surface in one
+                                    // frame - centimetres at once - the flesh would read
+                                    // against the zone ceiling as a teleport between
+                                    // "pushed" and "free". So it is
                                     // pushed out over a few frames and takes the
                                     // pressing body's speed along the push (an
                                     // impulse), so it gives way, then springs back
@@ -3634,26 +3844,26 @@ namespace KK_BellyThighPhysics
                         c.MeanX[bucket], c.HaveMean[bucket]);
                     float mag = offset.magnitude;
                     float groupClamp = zoneLimit;
-                    // NOTHING here may move the particle. Every jitter in this
-                    // plugin's history came from correcting the particle's position
-                    // inside the loop: the spring pushes out, the correction pulls
-                    // back, and the pair oscillates at frame rate - visible even
-                    // with the character standing still. The state evolves freely;
+                    // NOTHING here may move the particle. Correcting its position
+                    // inside the loop makes it jitter: the spring pushes out, the
+                    // correction pulls back, and the pair oscillates at frame rate -
+                    // visible even with the character standing still. The state
+                    // evolves freely;
                     // limits belong to the VISUAL offset only.
                     //
                     // Runaway states are handled by bleeding the particle towards
                     // the target over time (below), which is a force-like, smooth
                     // operation rather than a per-frame teleport.
-                    // SOFT WALL (1.15.6). At high strength the flesh ran into its
-                    // ceiling, froze there (the state far past it, the drawn offset
-                    // flat at the ceiling) and only let go when the watchdog below
-                    // eased it back - "stops dead, freezes, thaws". Now the outward
-                    // speed is braked from 60 % of the ceiling on, harder the
-                    // deeper it goes, so the flesh slows down and turns around
-                    // smoothly. Braking only removes speed (no position fix - those
-                    // are what used to make the bones buzz at frame rate). 'reach'
-                    // = how far the DRAWN offset would be towards its ceiling,
-                    // with the strength and axis gains that come after this.
+                    // SOFT WALL. At high strength the flesh would run into its
+                    // ceiling and freeze there (the state far past it, the drawn
+                    // offset flat at the ceiling) until the watchdog below eased it
+                    // back - "stops dead, freezes, thaws". So the outward speed is
+                    // braked from 60 % of the ceiling on, harder the deeper it goes,
+                    // and the flesh slows down and turns around smoothly. Braking
+                    // only removes speed (no position fix - that makes the bones
+                    // buzz at frame rate). 'reach' = how far the DRAWN offset would
+                    // be towards its ceiling, with the strength and axis gains that
+                    // come after this.
                     if (mag > 1e-9f && dt > 0f)
                     {
                         float axisMax = Mathf.Max(axX * c.GroupAxisX[gi],
@@ -3760,11 +3970,11 @@ namespace KK_BellyThighPhysics
                     if (offset.sqrMagnitude * amp * amp < dead * charScale * charScale
                         && jb.Velocity.sqrMagnitude < 1e-8f * charScale * charScale)
                     {
-                        // MeinaJelly: at rest the bone goes back to the game's
-                        // pose, but the solver keeps tracking the target. Dropping
-                        // that history here (1.1-1.3) made a resting bone start
-                        // from zero every frame - it never saw any motion again,
-                        // and the bone zones stood completely still.
+                        // At rest the bone goes back to the game's pose, but the
+                        // solver keeps tracking the target. Dropping that history
+                        // here would make a resting bone start from zero every
+                        // frame - it would never see any motion again, and the
+                        // bone zones would stand completely still.
                         RestoreBoneAtRest(jb);
                         continue;
                     }
@@ -3779,8 +3989,8 @@ namespace KK_BellyThighPhysics
                     // past its own zone ceiling.
                     applied += CarriedOffset(jb, c);
                     float appliedMag = applied.magnitude;
-                    // 1.15.6: = the ceiling (was 1.2x): the hard guard below cut
-                    // 100..120 % flat, which read as a dead stop.
+                    // = the ceiling: a guard above it would cut the top of the swing
+                    // flat, which reads as a dead stop.
                     float appliedLimit = groupClamp;
                     if (appliedMag > 1e-9f)
                     {
@@ -3789,11 +3999,10 @@ namespace KK_BellyThighPhysics
                         applied *= soft / appliedMag;
                     }
 
-                    // Exact share of the finished offset that is drawn (1.14.9:
-                    // the face at half). Before the slew limit, so the limit,
-                    // the re-apply in LateUpdate and the followers all work on
-                    // the drawn value. Halving the amount and the ceiling instead
-                    // (1.14.8) compounded to -55..-75 %.
+                    // Exact share of the finished offset that is drawn. Before
+                    // the slew limit, so the limit, the re-apply in LateUpdate and
+                    // the followers all work on the drawn value. Halving the amount
+                    // and the ceiling instead would compound to -55..-75 %.
                     applied *= JellyTissue.OffsetDrawGain(gi);
                     float upGain = JellyTissue.VerticalDrawGain(gi);
                     if (upGain != 1f)
@@ -3802,19 +4011,53 @@ namespace KK_BellyThighPhysics
                         Vector3 up = charRoot.up;
                         applied += up * (Vector3.Dot(applied, up) * (upGain - 1f));
                     }
+                    // Forward/back and sideways in the character's axes; the
+                    // thigh in its own: forward is where the face looks in the
+                    // T-pose (the body mesh's bind space), whatever the leg's pose -
+                    // the front of a sitting thigh faces up.
+                    Vector3 fw = charRoot.forward, rt = charRoot.right;
+                    if (jb.Group == JiggleGroup.Thigh && jb.HasSamples)
+                    {
+                        Matrix4x4 bindToWorld = bone.localToWorldMatrix * jb.SampleBindpose;
+                        Vector3 legFw = bindToWorld.MultiplyVector(Vector3.forward);
+                        Vector3 legRt = bindToWorld.MultiplyVector(Vector3.right);
+                        if (legFw.sqrMagnitude > 1e-12f && legRt.sqrMagnitude > 1e-12f)
+                        {
+                            fw = legFw.normalized;
+                            rt = legRt.normalized;
+                        }
+                    }
                     float fwdGain = JellyTissue.ForwardDrawGain(gi);
                     if (fwdGain != 1f)
-                    {
-                        // Forward/back share only (character forward axis).
-                        Vector3 fw = charRoot.forward;
                         applied += fw * (Vector3.Dot(applied, fw) * (fwdGain - 1f));
-                    }
                     float sideGain = JellyTissue.SideDrawGain(gi);
                     if (sideGain != 1f)
-                    {
-                        // Sideways share only (character right axis).
-                        Vector3 rt = charRoot.right;
                         applied += rt * (Vector3.Dot(applied, rt) * (sideGain - 1f));
+
+                    // The drawn offset may be larger than the ceiling (a zone
+                    // drawn above 1x): the slew and the final guard below grow
+                    // with it, or they would cut its top flat - by the zone's
+                    // DrawnCeiling (the thigh 30 %), never past the bone's hard
+                    // limit (Max offset x the zone's share, and its absolute
+                    // ceiling), which the re-apply (ReapplyStored) holds. Not by
+                    // the whole draw gain: x1.56 x1.2 would carry the upper
+                    // thigh twice its ceiling and break it at the knee. The top
+                    // of such a zone is rounded off softly from 70 % of the
+                    // drawn limit on - never cut there.
+                    float drawGainMax = JellyTissue.OffsetDrawGain(gi)
+                        * Mathf.Max(1f, Mathf.Max(upGain, Mathf.Max(fwdGain, sideGain)));
+                    float hardLimit = Mathf.Min(clamp * GroupMaxScale[gi], GroupAbsoluteMax[gi] * charScale);
+                    float drawnLimit = Mathf.Min(hardLimit, groupClamp * JellyTissue.DrawnCeiling(gi));
+                    if (drawGainMax > 1f)
+                    {
+                        float drawnMag = applied.magnitude;
+                        float knee = drawnLimit * 0.7f;
+                        if (drawnMag > knee && drawnMag > 1e-9f)
+                        {
+                            float room = drawnLimit - knee;
+                            float rounded = knee + room * (float)Math.Tanh((drawnMag - knee) / room);
+                            applied *= rounded / drawnMag;
+                        }
                     }
 
                     // Output slew: the drawn offset never jumps. A watchdog
@@ -3824,7 +4067,7 @@ namespace KK_BellyThighPhysics
                     // ~7 Hz), it is spread over a few frames and reads as motion.
                     if (jb.HasApplied && dt > 0f)
                     {
-                        float maxStep = groupClamp * 28f * dt;
+                        float maxStep = drawnLimit * 28f * dt;
                         Vector3 step = applied - jb.AppliedWorld;
                         float stepMag = step.magnitude;
                         if (stepMag > maxStep && stepMag > 1e-9f)
@@ -3845,8 +4088,8 @@ namespace KK_BellyThighPhysics
                     Vector3 worldDelta = parent != null
                         ? parent.TransformVector(localDelta) : localDelta;
                     float worldMag = worldDelta.magnitude;
-                    if (worldMag > groupClamp && worldMag > 1e-9f)
-                        finalLocal = jb.BaseLocal + localDelta * (groupClamp / worldMag);
+                    if (worldMag > drawnLimit && worldMag > 1e-9f)
+                        finalLocal = jb.BaseLocal + localDelta * (drawnLimit / worldMag);
 
                     bone.localPosition = finalLocal;
 
@@ -3859,6 +4102,7 @@ namespace KK_BellyThighPhysics
                     float motion = applied.magnitude;
                     if (motion > c.GroupMotion[gi]) c.GroupMotion[gi] = motion;
                     if (motion > c.GroupPeak[gi]) c.GroupPeak[gi] = motion;
+                    if (motion > c.DebugPeak[gi]) c.DebugPeak[gi] = motion;
 
                 }
 
@@ -3887,21 +4131,19 @@ namespace KK_BellyThighPhysics
             float m = uv.magnitude;
             if (m > EyeUvMax) uv *= EyeUvMax / m;
             // The pupil size effects are driven by the eye motion BEFORE the
-            // dimming below. 1.14.8-1.0 drove them from the dimmed offset, so
-            // every "eyes weaker" step (x0.5, x0.25, x0.125) also took the pupil
-            // pulse and squash down with it - at x0.125 they were gone (1.0.1).
+            // dimming below - driven from the dimmed offset, the pupil pulse and
+            // squash would shrink with every "eyes weaker" step until gone.
             Vector2 drive = uv;
-            // 1.14.8: the eyes at half, on top of the face -50 % - the user
-            // found them the most overdone; 1.15.0 and 1.15.7 half again. Only
-            // the pupil's MOVEMENT (the drawn offset and its ceiling).
+            // The eyes' drawn share (EyeDrawScale) - only the pupil's MOVEMENT
+            // (the drawn offset and its ceiling).
             uv *= EyeDrawScale;
 
             // Normalized wobble (-1..1 per axis) drives the pupil size effects,
             // configured on the Pupil tab.
             int pu = (int)JiggleGroup.Pupil;
             bool pupilOn = c.GroupOn[pu];
-            // x the zone's Strength slider in the window (1.0.1: the pupil row's
-            // slider did nothing - every other zone has it in GainOf). The
+            // x the zone's Strength slider in the window (every other zone has
+            // it in GainOf). The
             // overall strength is already in the eye motion that drives this.
             float pupilGain = (c.ZoneGain != null && pu < c.ZoneGain.Length) ? c.ZoneGain[pu] : 1f;
             float pulseStrength = pupilOn ? c.GroupAmp[pu] * pupilGain : 0f;    // Pulse multiplier (0..3)
@@ -3936,9 +4178,8 @@ namespace KK_BellyThighPhysics
                     squash = (Mathf.PerlinNoise(t * 7.3f, 7.71f) - 0.5f) * 2f * intensity * EyeSquashMax * squashStrength;
                     break;
             }
-            // 1.0.2: the user found the restored size effects far too strong
-            // ("weaken it several times over") - exact share of the finished pulse and squash,
-            // every preset, the Pupil sliders still on top.
+            // Exact share of the finished pulse and squash, every preset, the
+            // Pupil sliders still on top.
             pulse *= PupilDrawScale;
             squash *= PupilDrawScale;
             // The scale is (1 + pulse): below -1 it turned negative and flipped
@@ -4071,6 +4312,19 @@ namespace KK_BellyThighPhysics
                 jb.AppliedSwing = Quaternion.identity;
                 jb.HasSwing = false;
             }
+        }
+
+        /// <summary>Knee and elbow flesh: the direction of its limb at the joint
+        /// (between the upper and the lower segment), or zero for any other
+        /// bone and for a limb folded flat.</summary>
+        private static Vector3 LimbAxis(BellyThighPhysicsController.JiggleBone jb)
+        {
+            if (jb.LimbTop == null || jb.LimbMid == null || jb.LimbLow == null) return Vector3.zero;
+            Vector3 a = jb.LimbMid.position - jb.LimbTop.position;
+            Vector3 b = jb.LimbLow.position - jb.LimbMid.position;
+            if (a.sqrMagnitude < 1e-10f || b.sqrMagnitude < 1e-10f) return Vector3.zero;
+            Vector3 s = a.normalized + b.normalized;
+            return s.sqrMagnitude > 0.04f ? s.normalized : Vector3.zero;
         }
 
         /// <summary>The share of the source bone's offset this bone rides along
@@ -4206,9 +4460,9 @@ namespace KK_BellyThighPhysics
             // setting softens the spring, which makes the bone genuinely lag more.
             // Above 1 the strength softens the spring (more genuine lag); below 1
             // it fades the swing out, so Weight 0 - or Stiffness 1 - really means
-            // "no motion". Without the fade the zone kept swinging at full angle
+            // "no motion". Without the fade the zone would keep swinging at full angle
             // no matter how low Weight was set.
-            // (MeinaJelly: the softening is JellyTissue.Step's softenBy = amp.)
+            // (The softening is JellyTissue.Step's softenBy = amp.)
             float swingFade = Mathf.Clamp01(amp);
             if (swingFade < 0.001f)
             {
@@ -4219,20 +4473,20 @@ namespace KK_BellyThighPhysics
 
             // Hinge joints: the axis they bend around and the way they bend.
             Vector3 hingeAxis, flexDir;
-            bool straight;
+            float straight;
             HingeFrame(jb, c, pivot, (tipWorld - pivot) / boneLen, charRoot,
                 out hingeAxis, out flexDir, out straight);
 
             if (dt > 0f)
             {
                 // Same tissue oscillator as the flesh zones, on the tip point.
-                // It is implicit, so the old 480 Hz substepping that kept the
-                // explicit spring from ringing is no longer needed.
+                // It is implicit, so it needs no 480 Hz substepping to keep
+                // it from ringing.
                 // Swinging joints take no part in the zone coupling: their state
                 // is a tip point a bone length away, not flesh next to the others.
                 JellyTissue.Step(jb, ref c.Dyn[gi], tipWorld, charRoot, dt, charScale,
                     BellyThighPhysicsPlugin.Gravity.Value + c.GroupGrav[gi], boneLen * 0.5f, amp,
-                    Vector3.zero, Vector3.zero, false, hingeAxis);
+                    Vector3.zero, Vector3.zero, false, hingeAxis, Vector3.zero);
             }
 
             // A joint can only swing, so the DIRECTION is what matters. The
@@ -4262,7 +4516,7 @@ namespace KK_BellyThighPhysics
                                       * Mathf.Clamp(amp, 0.4f, 2.5f),
                 JellyTissue.SwingCap(gi) * jb.CapMul * (c.Dyn[gi].CapMul > 0f ? c.Dyn[gi].CapMul : 1f));
 
-            // Soft wall (1.15.6), as for the flesh: brake the outward swing speed
+            // Soft wall, as for the flesh: brake the outward swing speed
             // from 60 % of the limit on, so the joint slows down and turns around
             // instead of sitting on the limit.
             if (dt > 0f && limit > 1e-4f)
@@ -4313,9 +4567,21 @@ namespace KK_BellyThighPhysics
 
             // No bending backwards: a finger, or a knee or elbow that is nearly
             // straight, keeps only a quarter of a swing that would over-extend it.
-            if (flexDir != Vector3.zero && (jb.Hinge == 3 || straight)
-                && Vector3.Dot(swungDir - restDir, flexDir) < 0f)
-                angle *= 0.25f;
+            // Both measures are smooth - how straight the joint is and how much
+            // of the swing points backwards - so an idle limb breathing near
+            // straight never switches the brake on and off (a switch there made
+            // elbows and knees twitch in a still pose).
+            if (flexDir != Vector3.zero && straight > 0f)
+            {
+                Vector3 swingMove = swungDir - restDir;
+                float moveLen = swingMove.magnitude;
+                if (moveLen > 1e-7f)
+                {
+                    float backwards = Mathf.SmoothStep(0f, 1f,
+                        Mathf.Clamp01(-2f * Vector3.Dot(swingMove, flexDir) / moveLen));
+                    angle *= 1f - 0.75f * backwards * straight;
+                }
+            }
 
             if (angle < 0.02f) { FadeSwing(jb, dt); return; }
 
@@ -4329,11 +4595,11 @@ namespace KK_BellyThighPhysics
                 ? Quaternion.Slerp(Quaternion.identity, full, Mathf.Clamp01(angle / rawAngle))
                 : Quaternion.identity;
 
-            // Limb roots drawn 30 % wider (1.14.7): the user wanted arms and legs
-            // to swing more with the motion. Applied to the finished, already
+            // Limb roots drawn 30 % wider, fingers twice as wide (see
+            // SwingDrawGain). Applied to the finished, already
             // soft-saturated swing - not to the measured angle before the limit,
-            // which is what used to slam joints into the clamp - so it stays
-            // smooth and is exactly +30 %. A rotation about one axis composes
+            // which would slam joints into the clamp - so it stays
+            // smooth and exact. A rotation about one axis composes
             // additively: q * q^0.3 = q^1.3.
             float drawGain = JellyTissue.SwingDrawGain(gi);
             if (drawGain != 1f)
@@ -4362,6 +4628,14 @@ namespace KK_BellyThighPhysics
             float motion = angle;
             if (motion > c.GroupMotion[gi]) c.GroupMotion[gi] = motion;
             if (motion > c.GroupPeak[gi]) c.GroupPeak[gi] = motion;
+            if (motion > c.DebugPeak[gi]) c.DebugPeak[gi] = motion;
+            if (MeinaForge.MfLog.On)
+            {
+                float shown = Quaternion.Angle(jb.AppliedSwing, Quaternion.identity);
+                jb.DbgJitter += Mathf.Abs(shown - jb.DbgAngle);
+                jb.DbgAngle = shown;
+                jb.DbgStraight = straight;
+            }
         }
 
         /// <summary>
@@ -4369,19 +4643,21 @@ namespace KK_BellyThighPhysics
         /// around (zero = free joint); the swing loses its component along it,
         /// so a knee, elbow, ankle or finger never bends sideways. flex: the way
         /// the tip goes when the joint bends further (zero = both ways are fine).
-        /// straight: the joint is nearly straight, where bending backwards is
-        /// over-extension.
+        /// straight: how straight the joint is, 0 bent to 1 straight or pushed
+        /// past straight - where bending backwards is over-extension. Fingers
+        /// count as straight always (they never bend backwards).
         /// </summary>
         private static void HingeFrame(BellyThighPhysicsController.JiggleBone jb, BellyThighPhysicsController c,
-            Vector3 pivot, Vector3 dir, Transform charRoot, out Vector3 axis, out Vector3 flex, out bool straight)
+            Vector3 pivot, Vector3 dir, Transform charRoot, out Vector3 axis, out Vector3 flex, out float straight)
         {
             axis = Vector3.zero;
             flex = Vector3.zero;
-            straight = false;
+            straight = 0f;
             if (jb.Hinge == 0) return;
 
             if (jb.Hinge == 3)
             {
+                straight = 1f;
                 // Fingers bend around the knuckle line (index root to little
                 // root); the palm side is the way the fingers of that hand curl.
                 if (jb.KnuckleA == null || jb.KnuckleB == null) return;
@@ -4405,7 +4681,8 @@ namespace KK_BellyThighPhysics
 
             // Knee, elbow, ankle: the plane of the limb (upper segment and this
             // one). A straight limb has no plane of its own - it keeps the last
-            // one it had, carried by the parent bone.
+            // one it had, carried by the parent bone (a hinge's axis never moves
+            // in the bone above it).
             Transform parent = jb.Bone.parent;
             Vector3 upDir = Vector3.zero;
             if (jb.HingeUp != null)
@@ -4415,26 +4692,47 @@ namespace KK_BellyThighPhysics
             }
             Vector3 cr = upDir != Vector3.zero ? Vector3.Cross(upDir, dir) : Vector3.zero;
             float sinBend = cr.magnitude;
-            if (sinBend > 0.14f)
+
+            Vector3 held = Vector3.zero;
+            if (jb.HasHingeAxis && parent != null)
+                held = parent.TransformDirection(jb.HingeAxisLocal);
+            else if (charRoot != null)
+                held = jb.Hinge == 2 ? Vector3.Cross(dir, charRoot.forward) : charRoot.right;
+            held -= dir * Vector3.Dot(held, dir);
+            held = held.sqrMagnitude > 1e-6f ? held.normalized : Vector3.zero;
+
+            // The plane the limb shows takes over gradually as it bends (fully
+            // from about 12 degrees on). Handing over at one threshold made the
+            // axis, and with it the brake below, jump as an idle limb crossed
+            // it. Near straight the measured plane keeps the held side: a limb
+            // pushed a little past straight (a locked knee) still bends its
+            // real way, not the mirrored one.
+            float take = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((sinBend - 0.06f) / 0.14f));
+            axis = held;
+            if (take > 0f)
             {
-                axis = cr / sinBend;
-                if (parent != null)
-                {
-                    jb.HingeAxisLocal = parent.InverseTransformDirection(axis);
-                    jb.HasHingeAxis = true;
-                }
+                Vector3 seen = cr / sinBend;
+                if (held != Vector3.zero && sinBend < 0.35f && Vector3.Dot(seen, held) < 0f)
+                    seen = -seen;
+                axis = held != Vector3.zero ? Vector3.Slerp(held, seen, take) : seen;
             }
-            else
+            axis -= dir * Vector3.Dot(axis, dir);
+            if (axis.sqrMagnitude < 1e-6f) { axis = Vector3.zero; return; }
+            axis.Normalize();
+            if (take > 0f && parent != null)
             {
-                straight = Vector3.Dot(upDir, dir) > 0f || upDir == Vector3.zero;
-                if (jb.HasHingeAxis && parent != null)
-                    axis = parent.TransformDirection(jb.HingeAxisLocal);
-                else if (charRoot != null)
-                    axis = jb.Hinge == 2 ? Vector3.Cross(dir, charRoot.forward) : charRoot.right;
-                axis -= dir * Vector3.Dot(axis, dir);
-                if (axis.sqrMagnitude < 1e-6f) { axis = Vector3.zero; return; }
-                axis.Normalize();
+                jb.HingeAxisLocal = parent.InverseTransformDirection(axis);
+                jb.HasHingeAxis = true;
             }
+
+            // How straight: full up to ~3.5 degrees of bend (and past straight),
+            // none from ~13 degrees on, smooth in between. A folded limb (the
+            // two segments pointing apart) is not straight.
+            if (upDir == Vector3.zero) straight = 1f;
+            else if (Vector3.Dot(upDir, dir) > 0f)
+                straight = 1f - Mathf.SmoothStep(0f, 1f,
+                    Mathf.Clamp01((Vector3.Dot(cr, axis) - 0.06f) / 0.16f));
+
             // The ankle bends both ways; knee and elbow bend one way only.
             if (jb.Hinge != 4)
                 flex = Vector3.Cross(axis, dir).normalized;
@@ -4446,7 +4744,9 @@ namespace KK_BellyThighPhysics
         /// game's collider capsules of every character - own hands, forearms and
         /// feet only, everything of the others - and the flesh is pushed out by
         /// the mean dent over a few frames, taking the pressing body's speed
-        /// along the push. Buried deeper than 7 cm passes through.
+        /// along the push. The window's Contact sliders (SbMain) set it: every
+        /// capsule is Thickness thicker, a body buried deeper than Passes
+        /// through at (7 cm) passes through, Give way scales the push rate.
         /// </summary>
         private static void SkinContact(BellyThighPhysicsController.JiggleBone jb, BellyThighPhysicsController c,
             Transform bone, Vector3 target, float dt, float charScale, float zoneLimit)
@@ -4454,7 +4754,8 @@ namespace KK_BellyThighPhysics
             Matrix4x4 m = bone.localToWorldMatrix * jb.SampleBindpose;
             Vector3 flesh = jb.Particle - target;
             Vector3 center = m.MultiplyPoint3x4(jb.SampleCenterBind) + flesh;
-            float deep = 0.07f * charScale;
+            float deep = HS2Studio.SoftBody.SbMain.ContactDeepM * charScale;
+            float thick = HS2Studio.SoftBody.SbMain.ContactThickM * charScale;
             int frame = Time.frameCount;
             Vector3 pushSum = Vector3.zero, nSum = Vector3.zero, vSum = Vector3.zero;
             int hits = 0;
@@ -4471,9 +4772,10 @@ namespace KK_BellyThighPhysics
                     if (g == null || g.Db == null) continue;
                     if (self && (!g.Tip || IsSameLimb(bone, g.Db.transform) || SameLimbRoot(bone, g.Db.transform))) continue;
                     if (!g.Update(frame, dt, charScale)) continue;
+                    float gr = g.R + thick;
                     float t0;
                     Vector3 q0 = ClosestOnSegment(center, g.P0, g.P1, out t0);
-                    if ((center - q0).sqrMagnitude > (g.R + jb.SampleRadius) * (g.R + jb.SampleRadius)) continue;
+                    if ((center - q0).sqrMagnitude > (gr + jb.SampleRadius) * (gr + jb.SampleRadius)) continue;
                     for (int si = 0; si < samples.Length; si++)
                     {
                         Vector3 p = m.MultiplyPoint3x4(samples[si]) + flesh;
@@ -4481,9 +4783,9 @@ namespace KK_BellyThighPhysics
                         Vector3 q = ClosestOnSegment(p, g.P0, g.P1, out t);
                         Vector3 d = p - q;
                         float dsq = d.sqrMagnitude;
-                        if (dsq >= g.R * g.R || dsq < 1e-12f) continue;
+                        if (dsq >= gr * gr || dsq < 1e-12f) continue;
                         float dist = Mathf.Sqrt(dsq);
-                        float pen = g.R - dist;
+                        float pen = gr - dist;
                         float fade = pen <= deep * 0.7f ? 1f : pen >= deep * 1.3f ? 0f
                             : 1f - (pen - deep * 0.7f) / (deep * 0.6f);
                         if (fade <= 0f) continue;
@@ -4502,7 +4804,7 @@ namespace KK_BellyThighPhysics
             float mag = push.magnitude;
             if (mag > 1e-7f)
             {
-                float step = Mathf.Min(mag * (1f - Mathf.Exp(-18f * dt)), zoneLimit * 0.35f);
+                float step = Mathf.Min(mag * (1f - Mathf.Exp(-18f * HS2Studio.SoftBody.SbMain.ContactGiveWay * dt)), zoneLimit * 0.35f);
                 jb.Particle += push * (step / mag);
             }
             float nm = nSum.magnitude;
@@ -4617,7 +4919,7 @@ namespace KK_BellyThighPhysics
             // BOTH stored deltas must die here. ReapplyStored walks every bone of
             // the character and re-applies whatever is stored, without looking at
             // whether the zone is still switched on - so a zone turned off mid-
-            // session used to keep having its last offset laid back on top every
+            // session would keep having its last offset laid back on top every
             // frame, leaving the bone stuck in its final wobble.
             jb.HasApplied = false;
             jb.HasSwing = false;

@@ -8,54 +8,41 @@ namespace HS2Studio.SoftBody;
 
 /// <summary>
 /// The window's link to both engines (IejQuick calls the Quick* functions):
-/// which engine drives a zone (mesh or bones - never both on the same
-/// flesh), zone and area switches, the built-in levels (used for a zone's
-/// standard, "Back to standard", the load migrations and the self-test), and
-/// what a zone's sliders write to.
+/// which engine drives a zone (the mesh for every part it has, the bones for
+/// the rest - never both on the same flesh), zone and area switches, the
+/// built-in levels (used for a zone's standard, "Back to standard", the load
+/// migrations and the self-test), and what a zone's sliders write to.
 /// </summary>
 internal static partial class SbUI
 {
 
 	private static BellyThighPhysicsController _jc;
 
-	/// <summary>The engine a switched-off zone comes back on, per character
-	/// and zone (true = Bones). Set by the Mesh | Bones choice and, 1.0.16,
-	/// when a zone is switched off - before, only the choice set it, and one
-	/// for all characters: a breast loaded on Bones came back on Mesh after
-	/// Game and a style (the user: "a style changes only after off and on").</summary>
-	private static readonly Dictionary<long, bool> _preferBones = new Dictionary<long, bool>();
-
-	private static long EngineKey(SbChara chara, int zone)
-	{
-		return (((chara != null) ? ((long)chara.GetInstanceID()) : 0L) << 8) | (uint)(zone & 0xFF);
-	}
-
-	/// <summary>1.0.16: breasts and butt have one plugin mode, no Mesh |
-	/// Bones choice. The mesh moves the whole part on its root - what the
-	/// bone engine did - and its flesh as well. The bone engine alone moved
-	/// them as one rigid piece that jumped at the first move and swung on
-	/// long after (the user: "on Bones the breast is garbage, on Mesh it is
-	/// fine - what is this Bones tab"). Both engines on one part would move it
-	/// twice. Bones stay only as the fallback when the mesh engine is not
-	/// running at all.</summary>
-	internal static bool OneMode(int zone)
-	{
-		int region = MeshRegionOf(zone);
-		return region == 0 || region == 1;
-	}
-
-	private static readonly int[] OneModeZones = new int[2]
+	/// <summary>Every part the mesh engine has - breasts, butt, thighs,
+	/// calves, upper arms and forearms - has one plugin mode, no Mesh | Bones
+	/// choice. The mesh moves the flesh of the whole part (breasts and butt
+	/// swing on their root as well; a limb's flesh moves most in its middle
+	/// and is held at the joints, and the joint zones swing the limb itself).
+	/// The bone engine alone moves such a part as one rigid piece. Both
+	/// engines on one part would move it twice. Bones stay only as the
+	/// fallback when the mesh engine is not running at all.</summary>
+	private static readonly int[] OneModeZones = new int[6]
 	{
 		(int)JiggleGroup.Breast,
-		(int)JiggleGroup.Butt
+		(int)JiggleGroup.Butt,
+		(int)JiggleGroup.Thigh,
+		(int)JiggleGroup.Calf,
+		(int)JiggleGroup.Biceps,
+		(int)JiggleGroup.Forearm
 	};
 
-	/// <summary>1.0.16: a breast or butt that runs on the bone engine (a
+	/// <summary>A part with a mesh that runs on the bone engine (a
 	/// scene or card saved so, a copied character, the classic window) goes
-	/// over to the one mode - the mesh - with its style; the strength is
-	/// shared already. Only a zone whose bones really run (zone and character
-	/// on); a zone that is off is not touched. Called every frame from
-	/// SbChara.Update - two array reads while there is nothing to do.</summary>
+	/// over to the one mode - the mesh - with its style (breast, butt, thigh);
+	/// the strength is shared already. Only a zone whose bones really run
+	/// (zone and character on); a zone that is off is not touched. Called
+	/// every frame from SbChara.Update - six array reads while there is
+	/// nothing to do.</summary>
 	internal static void HandOneModeToMesh(SbChara chara, BellyThighPhysicsController jc)
 	{
 		if (jc == null || !jc.SimEnabled || !MeshAvailable(chara) || !chara.CharacterEnabled)
@@ -76,13 +63,14 @@ internal static partial class SbUI
 				continue;
 			}
 			jc.GroupOn[zone] = false;
+			bool styled = JellyTissue.HasStyle(zone);
 			int style = SbStyle.Clamp(jc.ZoneStyle[zone]);
-			if (SbStyle.Clamp(g.Style) != style)
+			if (styled && SbStyle.Clamp(g.Style) != style)
 			{
 				SbPresetSettings.Apply(SbPresetSettings.Capture(SbRegions.StylePreset(region, style)), g);
 			}
 			g.Enabled = true;
-			SbMain.Log.LogInfo("[IsvratJelly] " + chara.name + ": " + ZoneTitle(zone) + " ran on the bone engine - now on the plugin's one mode for it (mesh), style " + SbStyle.Names[style]);
+			SbMain.Log.LogInfo("[IsvratJelly] " + chara.name + ": " + ZoneTitle(zone) + " ran on the bone engine - now on the plugin's one mode for it (mesh)" + (styled ? (", style " + SbStyle.Names[style]) : ""));
 		}
 	}
 
@@ -177,24 +165,11 @@ internal static partial class SbUI
 		return false;
 	}
 
-	/// <summary>Which engine a mesh-capable zone shows: the one that is on,
-	/// otherwise the one last picked (mesh by default).</summary>
+	/// <summary>Which engine drives a zone: the mesh for every part it has
+	/// while it runs (one mode, see OneModeZones), the bones otherwise.</summary>
 	private static bool EngineIsMesh(SbChara chara, int zone)
 	{
-		if (MeshRegionOf(zone) < 0 || !MeshAvailable(chara))
-		{
-			return false;
-		}
-		if (OneMode(zone) || MeshOn(chara, zone))
-		{
-			return true;
-		}
-		if (BonesOn(zone))
-		{
-			return false;
-		}
-		bool value;
-		return !_preferBones.TryGetValue(EngineKey(chara, zone), out value) || !value;
+		return MeshRegionOf(zone) >= 0 && MeshAvailable(chara);
 	}
 
 	private static MfTheme.StateIndicator UZoneState(SbChara chara, int zone)
@@ -226,10 +201,6 @@ internal static partial class SbUI
 		SbGroupSettings sbGroupSettings = ((num >= 0 && MeshAvailable(chara)) ? chara.GetGroupSettings(num) : null);
 		if (!on)
 		{
-			if (num >= 0 && UZoneState(chara, zone) != MfTheme.StateIndicator.Off)
-			{
-				_preferBones[EngineKey(chara, zone)] = !EngineIsMesh(chara, zone);
-			}
 			if (sbGroupSettings != null)
 			{
 				sbGroupSettings.Enabled = false;
@@ -255,38 +226,6 @@ internal static partial class SbUI
 			{
 				sbGroupSettings.Enabled = false;
 			}
-		}
-	}
-
-	private static void USetEngine(SbChara chara, int zone, bool mesh)
-	{
-		if (OneMode(zone))
-		{
-			mesh = true;
-		}
-		bool flag = UZoneState(chara, zone) != MfTheme.StateIndicator.Off;
-		_preferBones[EngineKey(chara, zone)] = !mesh;
-		int num = MeshRegionOf(zone);
-		SbGroupSettings sbGroupSettings = ((num >= 0 && MeshAvailable(chara)) ? chara.GetGroupSettings(num) : null);
-		if (!flag)
-		{
-			return;
-		}
-		if (mesh && sbGroupSettings != null)
-		{
-			if (JellyReady)
-			{
-				_jc.GroupOn[zone] = false;
-			}
-			sbGroupSettings.Enabled = true;
-		}
-		else if (!mesh && JellyReady)
-		{
-			if (sbGroupSettings != null)
-			{
-				sbGroupSettings.Enabled = false;
-			}
-			_jc.GroupOn[zone] = true;
 		}
 	}
 
@@ -372,7 +311,7 @@ internal static partial class SbUI
 		}
 		if ((mask & (mask - 1)) != 0)
 		{
-			// Several levels fit (1.0.1): the one most of the other zones are
+			// Several levels fit: the one most of the other zones are
 			// at, so a Many character's neck reads Many, not Some.
 			int best = -1;
 			int bestCount = -1;
@@ -429,9 +368,9 @@ internal static partial class SbUI
 
 	private static int AllLevelOf(SbChara chara, BellyThighPhysicsController c)
 	{
-		// 1.0.1: the levels every zone fits, intersected. A zone that fits two
-		// (the neck and the eyes: Some = Many) no longer decides on its own -
-		// with the first match alone a Many character read as custom.
+		// The levels every zone fits, intersected. A zone that fits two
+		// (the neck and the eyes: Some = Many) does not decide on its own -
+		// with the first match alone a Many character would read as custom.
 		int common = 7;
 		bool any = false;
 		if (c != null)
@@ -604,35 +543,15 @@ internal static partial class SbUI
 
 	internal static string[] QuickSectionNames => UAreaLabels;
 
-	/// <summary>Has a Mesh | Bones choice on this character (1.0.16: not
-	/// breasts and butt - OneMode).</summary>
-	internal static bool QuickMeshCapable(SbChara chara, BellyThighPhysicsController jc, int zone)
-	{
-		_jc = jc;
-		if (MeshRegionOf(zone) >= 0 && !OneMode(zone) && MeshAvailable(chara))
-		{
-			return JellyReady;
-		}
-		return false;
-	}
-
 	internal static bool QuickIsMesh(SbChara chara, BellyThighPhysicsController jc, int zone)
 	{
 		_jc = jc;
 		return EngineIsMesh(chara, zone);
 	}
 
-	internal static void QuickSetEngine(SbChara chara, BellyThighPhysicsController jc, int zone, bool mesh)
-	{
-		_jc = jc;
-		USetEngine(chara, zone, mesh);
-	}
-
 	/// <summary>Everyone in the scene gets this character's zone settings
-	/// (1.0.16: every slider and the physics style of every zone, in both
-	/// engines - before, only a level, and only when every zone of this
-	/// character sat at one level; a styled breast never does, so nothing of
-	/// the settings went over), strengths, zone switches, power switch and
+	/// (every slider and the physics style of every zone, in both
+	/// engines), strengths, zone switches, power switch and
 	/// breast contact. The breast shape (lift, outward, depth) stays each
 	/// character's own.</summary>
 	internal static void QuickApplyToEveryone(SbChara chara, BellyThighPhysicsController jc)
@@ -711,7 +630,7 @@ internal static partial class SbUI
 	}
 
 	// ------------------------------------------------------------------
-	// Window 1.0.2 (IejQuick): what a zone's sliders write to
+	// Window (IejQuick): what a zone's sliders write to
 	// ------------------------------------------------------------------
 
 	/// <summary>Which settings drive the zone right now: 0 = bone zone
@@ -784,7 +703,7 @@ internal static partial class SbUI
 		return n;
 	}
 
-	/// <summary>1.0.7: a mesh part saved at Little or Some (not tuned by hand)
+	/// <summary>A mesh part saved at Little or Some (not tuned by hand)
 	/// moves to the standard, Many.</summary>
 	internal static bool UpgradeMeshToStandard(SbGroupSettings g, int region)
 	{
@@ -804,7 +723,7 @@ internal static partial class SbUI
 	}
 
 	// ------------------------------------------------------------------
-	// Physics styles (1.0.11): breast, butt, thighs
+	// Physics styles: breast, butt, thighs
 	// ------------------------------------------------------------------
 
 	internal static bool QuickHasStyle(int zone)
@@ -909,9 +828,9 @@ internal static partial class SbUI
 		return JellyTissue.StandardLevel(zone);
 	}
 
-	/// <summary>A mesh part saved at Some or Many before 1.0.3 (the level's
+	/// <summary>A mesh part from an older save at Some or Many (the level's
 	/// settings without SbRegions.LevelAmountFactor in its amount) gets the
-	/// new level, so saved scenes show the stronger levels at once. A part
+	/// full level, so saved scenes show the stronger levels at once. A part
 	/// tuned by hand stays as it was.</summary>
 	internal static bool UpgradeMeshLevel103(SbGroupSettings g, int region)
 	{
@@ -923,7 +842,7 @@ internal static partial class SbUI
 		for (int level = 1; level <= 2; level++)
 		{
 			float k = SbRegions.LevelAmountFactor(region, level);
-			// The breast also had 1.0.3's own amounts (strength^0.8).
+			// An older breast also had its own amounts (strength^0.8).
 			float[] before = (region == 0) ? new float[2] { k, k / (float)Math.Pow(SbRegions.LevelStrengthOf(level), 0.8) } : new float[1] { k };
 			for (int b = 0; b < before.Length; b++)
 			{

@@ -16,7 +16,7 @@ internal sealed class SbSkinnedNormals
 
 	private int bodySignature = int.MinValue;
 
-	/// <summary>1.0.16: Snapshot took the bones; the skin matrices of the
+	/// <summary>Snapshot took the bones; the skin matrices of the
 	/// fallback vertices (and their inverses) are still to be made - by the
 	/// stages, on the thread that runs them.</summary>
 	private bool fallbackPending;
@@ -227,11 +227,11 @@ internal sealed class SbSkinnedNormals
 		{
 			boneMatrices[num] = ((orig.Bones[num] != null) ? (orig.Bones[num].localToWorldMatrix * orig.Bindposes[num]) : Matrix4x4.identity);
 		}
-		// 1.0.16: only the bones on the main thread. The per-vertex skin
+		// Only the bones on the main thread. The per-vertex skin
 		// matrix and its inverse of every fallback vertex (the ring around
-		// the simulated skin, the parts of a garment that do not follow) went
-		// to the stages: with a jacket over the mesh breasts that was
-		// thousands of 4x4 inverses on the main thread every other frame.
+		// the simulated skin, the parts of a garment that do not follow) is
+		// left to the stages: with a jacket over the mesh breasts that is
+		// thousands of 4x4 inverses, too many for the main thread.
 		fallbackPending = true;
 	}
 

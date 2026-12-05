@@ -1,0 +1,76 @@
+Audit of IsvratEverythingJellyPhysic.dll (IsvratEverythingJellyPhysic 1.0.0.0)
+
+Referenced assemblies:
+  mscorlib 4.0.0.0
+  UnityEngine.CoreModule 0.0.0.0
+  UnityEngine.TextRenderingModule 0.0.0.0
+  UnityEngine.IMGUIModule 0.0.0.0
+  BepInEx 5.4.23.2
+  System.Core 4.0.0.0
+  0Harmony 2.9.0.0
+  Assembly-CSharp 0.0.0.0
+  System 4.0.0.0
+  UnityEngine.PhysicsModule 0.0.0.0
+  KKSAPI 1.42.2.0
+  KKS_ExtensibleSaveFormat 1.0.0.0
+  UnityEngine.UI 1.0.0.0
+  UnityEngine.ParticleSystemModule 0.0.0.0
+  UnityEngine.InputLegacyModule 0.0.0.0
+  UnityEngine.ScreenCaptureModule 0.0.0.0
+
+Native code:
+  module references (P/Invoke targets): 0
+  P/Invoke methods: 0
+  embedded resources: 0
+
+Antivirus-sensitive features:
+  unsafe code / skip verification, unmanaged memory, pinned pointers, native delegates, file time stamping: 0
+  file details (company, description, copyright): present
+
+Namespaces used from other assemblies:
+    [Assembly-CSharp]
+    [mscorlib]
+  BepInEx  [BepInEx]
+  BepInEx.Bootstrap  [BepInEx]
+  BepInEx.Configuration  [BepInEx]
+  BepInEx.Logging  [BepInEx]
+  ExtensibleSaveFormat  [KKS_ExtensibleSaveFormat]
+  HarmonyLib  [0Harmony]
+  KKAPI  [KKSAPI]
+  KKAPI.Chara  [KKSAPI]
+  KKAPI.Maker  [KKSAPI]
+  KKAPI.Studio  [KKSAPI]
+  KKAPI.Studio.SaveLoad  [KKSAPI]
+  KKAPI.Utilities  [KKSAPI]
+  Manager  [Assembly-CSharp]
+  Studio  [Assembly-CSharp]
+  System  [mscorlib]
+  System.Collections  [mscorlib]
+  System.Collections.Generic  [mscorlib]
+  System.Collections.Generic  [System.Core]
+  System.Collections.Generic  [System]
+  System.Diagnostics  [mscorlib]
+  System.Diagnostics  [System]
+  System.Globalization  [mscorlib]
+  System.IO  [mscorlib]
+  System.Reflection  [mscorlib]
+  System.Resources  [mscorlib]
+  System.Runtime.CompilerServices  [mscorlib]
+  System.Runtime.Versioning  [mscorlib]
+  System.Text  [mscorlib]
+  System.Threading  [mscorlib]
+  UnityEngine  [UnityEngine.CoreModule]
+  UnityEngine  [UnityEngine.IMGUIModule]
+  UnityEngine  [UnityEngine.InputLegacyModule]
+  UnityEngine  [UnityEngine.ParticleSystemModule]
+  UnityEngine  [UnityEngine.PhysicsModule]
+  UnityEngine  [UnityEngine.ScreenCaptureModule]
+  UnityEngine  [UnityEngine.TextRenderingModule]
+  UnityEngine.Events  [UnityEngine.CoreModule]
+  UnityEngine.EventSystems  [UnityEngine.UI]
+  UnityEngine.Rendering  [UnityEngine.CoreModule]
+  UnityEngine.SceneManagement  [UnityEngine.CoreModule]
+
+Checked and absent: System.Net, System.Web, System.IO.Pipes, System.Reflection.Emit, System.CodeDom, Microsoft.CSharp, Microsoft.Win32, UnityEngine.Networking, System.Runtime.Remoting, System.ServiceModel, System.Management, UnityEngine.WWW, UnityEngine.WWWForm, System.Diagnostics.Process, System.Diagnostics.ProcessStartInfo, System.AppDomain, System.Uri, System.Runtime.InteropServices.DllImportAttribute, Assembly.Load*, Type.GetType(string), Activator.CreateInstance(string), Marshal function pointers, Application.OpenURL, P/Invoke, embedded resources.
+
+RESULT: clean

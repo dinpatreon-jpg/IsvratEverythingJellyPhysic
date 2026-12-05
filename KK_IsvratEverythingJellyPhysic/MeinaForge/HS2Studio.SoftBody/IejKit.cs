@@ -5,10 +5,10 @@ using UnityEngine;
 namespace HS2Studio.SoftBody;
 
 /// <summary>
-/// The window's own look (1.0.2): palette, pictograms and controls. Built on
+/// The window's own look: palette, pictograms and controls. Built on
 /// MfTheme's low-level drawing (rounded rects, labels, hover, tooltips) but
 /// with its own colours and widgets, so the window does not share the look
-/// of the old settings pages.
+/// of the classic settings pages.
 ///
 /// Palette: ink-violet base, jelly pink for "on" and the main actions,
 /// peach = mesh engine, lilac = bone engine, amber = paused.
@@ -106,7 +106,7 @@ internal static class IejKit
 		{
 			return tex;
 		}
-		tex = new Texture2D(px, px, TextureFormat.ARGB32, mipmap: false)
+		tex = new Texture2D(px, px, TextureFormat.ARGB32, false)
 		{
 			filterMode = FilterMode.Bilinear,
 			wrapMode = TextureWrapMode.Clamp,
@@ -360,8 +360,8 @@ internal static class IejKit
 				}
 				Text(new Rect(x, seg.y, tw + S(4f), seg.height), labels[i], textSize, sel, fg);
 			}
-			// 1.0.15: picked on press. GUI.Button needs press and release on
-			// the same control and lost some clicks (styles "did not change").
+			// Picked on press. GUI.Button needs press and release on the
+			// same control and loses some clicks.
 			Event ev = Event.current;
 			if (GUI.enabled && ev.type == EventType.MouseDown && ev.button == 0 && seg.Contains(ev.mousePosition))
 			{

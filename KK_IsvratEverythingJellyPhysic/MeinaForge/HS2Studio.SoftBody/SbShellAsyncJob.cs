@@ -9,7 +9,7 @@ internal sealed class SbShellAsyncJob
 
 	internal int Count;
 
-	/// <summary>Release 1.0: the regions that may be solved in parallel (cage
+	/// <summary>The regions that may be solved in parallel (cage
 	/// volumes: breast volumes, leg and arm lattices), and the shared counter
 	/// the lane and its helpers take the next one from.</summary>
 	internal int[] ParIdx = new int[8];

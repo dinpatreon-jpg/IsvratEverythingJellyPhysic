@@ -31,10 +31,8 @@ internal class SbVolume
 	/// (hands pressing) is not scaled. The motion amount is a linear gain on
 	/// the volume's displacement (SbVolumeMotion.BuildPose: x = rest + (x -
 	/// rest) * amount, only softened above 1), so this is the share of the
-	/// motion. The user asked for 20 % of the old motion (1.0 -> 0.2); 1.0.4
-	/// tripled it by mistake (the breast that stood still was on bones) and it
-	/// flew around - 1.0.5: 0.25.</summary>
-	internal static float BreastDrive = 0.25f;
+	/// motion: 0.3.</summary>
+	internal static float BreastDrive = 0.3f;
 
 	internal float MinX;
 
@@ -90,7 +88,7 @@ internal class SbVolume
 
 	internal int ResetRequested;
 
-	/// <summary>1.0.7: resting, like the leg lattices (SbLowerTissue.SleepNow).
+	/// <summary>Resting, like the leg lattices (SbLowerTissue.SleepNow).
 	/// A breast that has settled, on a body that does not move and with
 	/// nothing near it, keeps its settled shape (sag included) and skips the
 	/// solve - about half of the mesh engine's cost per character. It wakes
@@ -130,7 +128,7 @@ internal class SbVolume
 
 	internal int ResetEmergency;
 
-	/// <summary>1.0.16: times the breast was started again because a cell of
+	/// <summary>Times the breast was started again because a cell of
 	/// it stayed turned inside out (SbChara logs each one).</summary>
 	internal int FoldResets;
 
@@ -1106,7 +1104,7 @@ internal class SbVolume
 		volume.Inertia = Mathf.Clamp(settings.MotionAmount * ((bulk.Owner != null) ? bulk.Owner.MeshGain((!bulk.IsMune) ? 1 : 0) : 1f) * (bulk.IsMune ? SbStyle.BreastDrive(settings.Style) : 1f), 0f, 6f);
 		volume.Core.AxisX = V(axisX);
 		volume.Core.AxisZ = V(axisZ);
-		// 1.0.11: the breast's Squash / Sideways push sliders (the body's
+		// The breast's Squash / Sideways push sliders (the body's
 		// front-back and side motion it takes in; 1 = all of it) and Keep
 		// shape (no flattening against the chest, on the drawn breast).
 		volume.Core.Sway = bulk.IsMune ? Mathf.Clamp(settings.ShapeSway, 0f, 1.5f) : 1f;
@@ -1305,8 +1303,8 @@ internal class SbVolume
 				shell.ResetCountInWindow++;
 				ResetEmergency++;
 			}
-			// 1.0.16: a cell turned inside out and held there - the breast
-			// stuck in one shape until the plugin was switched off (the user).
+			// A cell turned inside out and held there would keep the breast
+			// stuck in one shape until the plugin is switched off.
 			// A fold that outlasts FoldHoldS with nothing touching the breast
 			// starts it again from its shape.
 			else if (Motion.MinJ <= 0f && Motion.MaxDisplacement > FoldMinDisplacement && ContactIdle())
@@ -1367,10 +1365,9 @@ internal class SbVolume
 	private int ResetSum => ResetRequested + ResetTranslation + ResetRotation + ResetEmergency;
 
 	/// <summary>The settings that shape the settled breast, folded into one
-	/// number: a slider moved while it rests wakes it. 1.0.16: the shape
-	/// settings too (keep shape, squeeze, sideways, large-motion brake,
-	/// contour) - a style clicked on a resting breast left those as they were
-	/// until the body moved.</summary>
+	/// number: a slider moved while it rests wakes it. The shape settings
+	/// count too (keep shape, squeeze, sideways, large-motion brake,
+	/// contour), so a style clicked on a resting breast shows at once.</summary>
 	private float RestKey()
 	{
 		float key = Inertia * 1.7f + Mu * 0.0013f + BulkModulus * 0.00071f + Viscosity * 0.37f + density * 0.00029f + Core.SupportHz * 0.11f + Core.MotionScale * 3.1f + Motion.ReboundAmount * 0.53f;
@@ -1397,7 +1394,7 @@ internal class SbVolume
 	}
 
 	/// <summary>After a solve: start resting once the breast has settled on a
-	/// still body with nothing touching it. 1.0.16: never folded into itself
+	/// still body with nothing touching it. Never folded into itself
 	/// (it would rest folded, out of the fold watchdog's reach).</summary>
 	private void RestCheck()
 	{
@@ -4909,10 +4906,9 @@ internal class SbVolume
 		ContactSurfaceMs = (float)((double)(Stopwatch.GetTimestamp() - timestamp) * 1000.0 / (double)Stopwatch.Frequency);
 	}
 
-	/// <summary>1.0.6: contact is off for this breast (Contact or its Breast
-	/// contact switch) - the fine contact lets go at once. Before, it kept
-	/// stepping and kept the last dent coupled into the motion, so a breast
-	/// stayed squeezed with every contact switch off.</summary>
+	/// <summary>Contact is off for this breast (Contact or its Breast
+	/// contact switch) - the fine contact lets go at once, so no dent stays
+	/// coupled into the motion.</summary>
 	private void ContactRelease()
 	{
 		if (!cSoftActive && !cSolidActive && !cSoftDirty && cColCount == 0)

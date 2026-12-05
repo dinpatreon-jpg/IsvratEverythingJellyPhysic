@@ -171,9 +171,9 @@ internal sealed class SbLowerTissueVolume : SbVolume
 		return (((((((((((((((((((((((((p.Enabled ? 1 : 0) * 31 + p.Follow.GetHashCode()) * 31 + p.Speed.GetHashCode()) * 31 + p.Amount.GetHashCode()) * 31 + p.Impact.GetHashCode()) * 31 + p.Bounce.GetHashCode()) * 31 + p.Brace.GetHashCode()) * 31 + p.Smooth.GetHashCode()) * 31 + p.Depth.GetHashCode()) * 31 + p.Tone.GetHashCode()) * 31 + p.Gravity.GetHashCode()) * 31 + p.Vertical.GetHashCode()) * 31 + p.Lateral.GetHashCode()) * 31 + p.Forward.GetHashCode()) * 31 + p.Softness.GetHashCode()) * 31 + p.Mobility.GetHashCode()) * 31 + p.Visco.GetHashCode()) * 31 + p.Aniso.GetHashCode()) * 31 + p.MidPos.GetHashCode()) * 31 + p.A0.GetHashCode()) * 31 + p.A1.GetHashCode()) * 31 + p.A2.GetHashCode()) * 31 + p.B0.GetHashCode()) * 31 + p.B1.GetHashCode()) * 31 + p.B2.GetHashCode()) * 31 + p.B3.GetHashCode() + (p.Style * 31 + p.Inward.GetHashCode()) * 977 + p.Reach.GetHashCode() * 7919;
 	}
 
-	/// <summary>1.0.9: the butt's inward share of the motion (along the skin's
+	/// <summary>The butt's inward share of the motion (along the skin's
 	/// own normal, in bind space) is kept at the tissue's ButtInward (by
-	/// style, 1.0.11).</summary>
+	/// style).</summary>
 	private void ButtInwardLess(float[] butt, Vector3[] normal, int n)
 	{
 		if (butt == null || normal == null)
@@ -206,7 +206,8 @@ internal sealed class SbLowerTissueVolume : SbVolume
 	/// every skin vertex inside a touching capsule is put on its surface (the
 	/// lattice under it was pushed and keeps its own motion; this is the
 	/// imprint on top). Deep inside fades out - passing through, as in the
-	/// game. Plain arrays only (worker threads).
+	/// game: full up to 5/7 of Contact > Passes through at, gone at 9/7
+	/// (5 and 9 cm at its standard 7 cm). Plain arrays only (worker threads).
 	/// </summary>
 	private static void Imprint(SbCapsuleSnapshot caps, int bits, Vector3[] pure, Vector3[] disp, int n, float units, float[] butt = null, float buttInward = 1f)
 	{
@@ -223,8 +224,9 @@ internal sealed class SbLowerTissueVolume : SbVolume
 			vector2 = Vector3.Max(vector2, rhs);
 		}
 		float num = 0.0015f * units;
-		float num2 = 0.05f * units;
-		float num3 = 0.09f * units;
+		float deep = SbMain.ContactDeepM;
+		float num2 = deep * (5f / 7f) * units;
+		float num3 = deep * (9f / 7f) * units;
 		for (int j = 0; j < caps.Count; j++)
 		{
 			if ((caps.Mask[j] & bits) == 0)
@@ -256,7 +258,7 @@ internal sealed class SbLowerTissueVolume : SbVolume
 				float num8 = ((num7 <= num2) ? 1f : ((num7 >= num3) ? 0f : (1f - (num7 - num2) / (num3 - num2))));
 				if (butt != null && k < butt.Length)
 				{
-					// The butt takes a shallower imprint (1.0.9).
+					// The butt takes a shallower imprint.
 					num8 *= 1f - (1f - buttInward) * butt[k];
 				}
 				if (!(num8 <= 0f))
@@ -277,7 +279,7 @@ internal sealed class SbLowerTissueVolume : SbVolume
 		{
 			if (SbMain.MeshContact && caps != null && caps.Count > 0)
 			{
-				tissue.ApplyContact(caps, tissue.ArmMode ? SbContactMask.Arms : SbContactMask.Lower, dt, SbUnits.U, 0.07f, region.PureSkinPosCache, (rawWorld != null && rawWorld.Length == world.Length) ? rawWorld : world);
+				tissue.ApplyContact(caps, tissue.ArmMode ? SbContactMask.Arms : SbContactMask.Lower, dt, SbUnits.U, SbMain.ContactDeepM, region.PureSkinPosCache, (rawWorld != null && rawWorld.Length == world.Length) ? rawWorld : world);
 			}
 			else
 			{

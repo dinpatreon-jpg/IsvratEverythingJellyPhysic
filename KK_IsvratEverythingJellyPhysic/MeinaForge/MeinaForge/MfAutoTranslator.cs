@@ -68,7 +68,7 @@ internal static class MfAutoTranslator
 	}
 
 	/// <summary>The Core assembly of the AutoTranslator plugin BepInEx already
-	/// loaded, or null. Release 1.0: no AppDomain scan - the plugin is found by
+	/// loaded, or null. No AppDomain scan - the plugin is found by
 	/// its GUID in the chainloader, and its Core assembly through the Core
 	/// interface its BepInEx wrapper implements (IPluginEnvironment). Nothing
 	/// is loaded here.</summary>

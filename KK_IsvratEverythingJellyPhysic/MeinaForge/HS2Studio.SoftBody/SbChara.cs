@@ -308,7 +308,7 @@ internal sealed class SbChara : CharaCustomFunctionController
 					SbSoft.RestoreOriginal(sbChara.BodySmr);
 				}
 				sbChara.MarkRestoreDone();
-				SbMain.Log.LogInfo("[SoftBody] " + sbChara.name + " emergency brake teardown done (spread over 3 frames, frame=" + Time.frameCount + "). Rebuild allowed only from the next frame on (R3-2.2)");
+				SbMain.Log.LogInfo("[SoftBody] " + sbChara.name + " emergency brake teardown done (spread over 3 frames, frame=" + Time.frameCount + "). Rebuild allowed only from the next frame on");
 				return false;
 			}
 		}
@@ -333,7 +333,7 @@ internal sealed class SbChara : CharaCustomFunctionController
 	internal bool HasExtraPhysics;
 
 	/// <summary>The character's one switch for every engine. Off until it is
-	/// switched on in the panel (1.13): physics is applied only to the
+	/// switched on in the panel: physics is applied only to the
 	/// characters picked by hand, and the choice is saved with the scene.</summary>
 	internal bool CharacterEnabled;
 
@@ -385,7 +385,7 @@ internal sealed class SbChara : CharaCustomFunctionController
 
 	internal float LiveApplyBodyMs;
 
-	/// <summary>1.0.7: frames whose body upload was skipped (unchanged).</summary>
+	/// <summary>Frames whose body upload was skipped (unchanged).</summary>
 	internal int LiveUploadSkips;
 
 	internal float LiveApplyClothMs;
@@ -412,14 +412,14 @@ internal sealed class SbChara : CharaCustomFunctionController
 
 	internal int LiveLateFrames;
 
-	/// <summary>1.0.9: frames skipped because the character is small on
+	/// <summary>Frames skipped because the character is small on
 	/// screen (half rate), and which of two frames it skips - characters are
 	/// spread over both.</summary>
 	internal int LiveFarSkips;
 
 	internal int FarPhase;
 
-	/// <summary>1.0.16: this character's solves so far and the frame stride
+	/// <summary>This character's solves so far and the frame stride
 	/// of the last one - "every Nth" work (cloth shading, tangents, clothes
 	/// with little following) counts these, not the game's frames.</summary>
 	internal int SolveTick;
@@ -561,10 +561,10 @@ internal sealed class SbChara : CharaCustomFunctionController
 
 	internal SbGroupSettings Thigh = SbRegions.CreateStandard(2);
 
-	/// <summary>MeinaJelly: calves - the thigh's tissue model on the lower leg.</summary>
+	/// <summary>Calves - the thigh's tissue model on the lower leg.</summary>
 	internal SbGroupSettings Calf = SbRegions.CreateStandard(3);
 
-	/// <summary>MeinaJelly: the same model on the upper arms and the forearms.</summary>
+	/// <summary>The same model on the upper arms and the forearms.</summary>
 	internal SbGroupSettings UpperArm = SbRegions.CreateStandard(4);
 
 	internal SbGroupSettings Forearm = SbRegions.CreateStandard(5);
@@ -698,9 +698,8 @@ internal sealed class SbChara : CharaCustomFunctionController
 		return (region >= 0 && region < _meshGain.Length) ? _meshGain[region] : 1f;
 	}
 
-	/// <summary>Release 1.0: true when this part's strength (zone x overall)
-	/// is 0 - the part is then not computed at all (it used to run at full
-	/// cost and multiply its result by zero).</summary>
+	/// <summary>True when this part's strength (zone x overall) is 0 - the
+	/// part is then not computed at all.</summary>
 	internal bool MeshGainZero(SbGroupSettings g)
 	{
 		if (g == null)
@@ -743,13 +742,13 @@ internal sealed class SbChara : CharaCustomFunctionController
 	private float _postBuildAt = -1f;
 
 	/// <summary>The "8 s after the build" line went out for this build; the
-	/// frame cost is measured later, 10-20 s after it (1.0.16, fourth pass:
-	/// 2-8 s still carried the build's own garbage and first calls).</summary>
+	/// frame cost is measured later, 10-20 s after it (2-8 s still carries
+	/// the build's own garbage and first calls).</summary>
 	private bool _floorLogged;
 
 	private float _postBuildPeak;
 
-	/// <summary>1.0.16: what a frame cost from 10 to 20 s after a build
+	/// <summary>What a frame cost from 10 to 20 s after a build
 	/// (its own "frame cost 10-20 s after the build" line): this character's mesh
 	/// engine on the main thread, its worker job, the main thread waiting for
 	/// that job, the bone engine (all characters) and the whole frame.</summary>
@@ -771,11 +770,10 @@ internal sealed class SbChara : CharaCustomFunctionController
 
 	internal float PerfJoinMs;
 
-	/// <summary>Running totals of the main thread's parts (1.0.16, second
-	/// pass - the first measure showed 15-20 ms of main thread with the mesh
-	/// breasts on and 0.5 ms without): the contact capture (hands, bodies,
-	/// scene objects), of it the scene objects, the uploads of body and
-	/// clothes, and how many solves went through the frame job.</summary>
+	/// <summary>Running totals of the main thread's parts: the contact
+	/// capture (hands, bodies, scene objects), of it the scene objects, the
+	/// uploads of body and clothes, and how many solves went through the
+	/// frame job.</summary>
 	internal float PerfContactMs;
 
 	internal float PerfObjectsMs;
@@ -796,12 +794,11 @@ internal sealed class SbChara : CharaCustomFunctionController
 
 	private int _perfSolves0;
 
-	/// <summary>1.0.16, fourth pass: the main thread's frame job in parts -
+	/// <summary>The main thread's frame job in parts -
 	/// 0 before the contact capture, 1 skin matrices and pose, 2 skin tables,
 	/// 3 body shading snapshot, 4 clothes prepare, 5 hand-off to the worker -
 	/// plus this character's Update, the window's peak, the garbage
-	/// collections and what was allocated (the 20 ms of main thread the third
-	/// pass measured did not fit the work it covers).</summary>
+	/// collections and what was allocated.</summary>
 	internal readonly float[] PerfSeg = new float[6];
 
 	private readonly float[] _perfSeg0 = new float[6];
@@ -865,7 +862,7 @@ internal sealed class SbChara : CharaCustomFunctionController
 			}
 		}
 		_postBuildPeak = Mathf.Max(_postBuildPeak, num);
-		// 1.0.16: count what the cloth floor does from 2 s after the build on.
+		// Count what the cloth floor does from 2 s after the build on.
 		if (unscaledTime - _postBuildAt > 2f && !SbSkin.FloorStatOn && unscaledTime - _postBuildAt <= 8f)
 		{
 			Array.Clear(SbSkin.FloorStat, 0, SbSkin.FloorStat.Length);
@@ -939,7 +936,7 @@ internal sealed class SbChara : CharaCustomFunctionController
 		return ((PerfSeg[i] - _perfSeg0[i]) / n).ToString("F2");
 	}
 
-	/// <summary>1.0.16: a breast volume started again because it stayed
+	/// <summary>A breast volume started again because it stayed
 	/// folded (SbVolume.FoldResets) - logged, so a "stuck" report can be
 	/// matched against the log.</summary>
 	private void LogFoldResets()
@@ -998,8 +995,8 @@ internal sealed class SbChara : CharaCustomFunctionController
 		{
 			// A segment lattice is built only while its segment is on. A build
 			// that is still to come reads the new state anyway: a second one a
-			// few frames after it (1.7-1.9 did that on every scene load) only
-			// rebuilt the character in the middle of the load.
+			// few frames after it would only rebuild the character in the
+			// middle of the load.
 			if (_built && !PendingRebuild)
 			{
 				_segSwitchAt = Time.frameCount;
@@ -1093,8 +1090,9 @@ internal sealed class SbChara : CharaCustomFunctionController
 			{
 				SbRegions.ApplyLowerDefaults(Thigh, thigh: true);
 			}
-			// 1.0.15: after the old defaults above, which carry the old map.
+			// After the defaults above, which carry the older tissue map.
 			SbRegions.UpgradeLimbMap(Thigh);
+			SbRegions.UpgradeThighDirections(Thigh);
 			for (int seg = 1; seg <= 3; seg++)
 			{
 				SbGroupSettings sbGroupSettings = SbRegions.CreateStandard(seg + 2);
@@ -1106,10 +1104,10 @@ internal sealed class SbChara : CharaCustomFunctionController
 				}
 				SetSegmentSettings(seg, sbGroupSettings);
 			}
-			// Saved at Some / Many before 1.0.3: the stronger levels.
-			// 1.0.15: only saves older than the styles (no ".Physics Style");
-			// a Soft thigh is the old release level and was turned into
-			// Standard at every load while it still showed Soft.
+			// Older saves at Some / Many: the stronger levels.
+			// Only saves without styles (no ".Physics Style"): a Soft
+			// thigh would turn into Standard at every load while it still
+			// showed Soft.
 			if (data != null && data.ContainsKey("thigh.Enabled") && !data.ContainsKey("thigh.Physics Style"))
 			{
 				SbUI.UpgradeMeshLevel103(Thigh, 2);
@@ -1402,7 +1400,7 @@ internal sealed class SbChara : CharaCustomFunctionController
 		RefreshMeshGains();
 		try
 		{
-			// 1.0.16: breasts and butt left on the bone engine go over to the
+			// Breasts and butt left on the bone engine go over to the
 			// one mode (the mesh) before the toggle detection sees the change.
 			SbUI.HandOneModeToMesh(this, _gainSource);
 			PollGroupEnabledChanges();
@@ -1465,7 +1463,7 @@ internal sealed class SbChara : CharaCustomFunctionController
 					TeardownAll();
 					_built = false;
 					_rebuildReason = "body mesh generation switch: " + SbSoft.LastTopologyChangeReason;
-					SbMain.Log.LogInfo("[SoftBody] " + base.name + " body mesh generation switch detected (" + SbSoft.LastTopologyChangeReason + "). Discarded immediately (rebuild waits for the mesh to settle. R5-3 retry count unchanged=" + _retryCount + "/" + 10 + ")");
+					SbMain.Log.LogInfo("[SoftBody] " + base.name + " body mesh generation switch detected (" + SbSoft.LastTopologyChangeReason + "). Discarded immediately (rebuild waits for the mesh to settle. retry count unchanged=" + _retryCount + "/" + 10 + ")");
 				}
 				else
 				{
@@ -1562,7 +1560,7 @@ internal sealed class SbChara : CharaCustomFunctionController
 			string text = DescribeChanges(pending.Start, g);
 			if (text != null)
 			{
-				SbMain.Log.LogInfo("[SoftBody] Settings change detected (R3-10 0.5s coalescing): " + base.name + " " + label + " " + text);
+				SbMain.Log.LogInfo("[SoftBody] Settings change detected (0.5s coalescing): " + base.name + " " + label + " " + text);
 				SbMain.Log.LogInfo(DescribeSettingsLine());
 			}
 		}
@@ -1614,8 +1612,8 @@ internal sealed class SbChara : CharaCustomFunctionController
 		AppendIfChanged(stringBuilder, "ForwardCompliance", a.ForwardCompliance, g.ForwardCompliance);
 		AppendIfChanged(stringBuilder, "TissueViscosity", a.TissueViscosity, g.TissueViscosity);
 		AppendIfChanged(stringBuilder, "ResponseSharpness", a.ResponseSharpness, g.ResponseSharpness);
-		AppendIfChanged(stringBuilder, "RootFirmness(R23-7)", a.RootFirmness, g.RootFirmness);
-		AppendIfChanged(stringBuilder, "TipLag(R23-7)", a.TipLag, g.TipLag);
+		AppendIfChanged(stringBuilder, "RootFirmness", a.RootFirmness, g.RootFirmness);
+		AppendIfChanged(stringBuilder, "TipLag", a.TipLag, g.TipLag);
 		AppendIfChanged(stringBuilder, "Bounce(v5)", a.Bounce, g.Bounce);
 		AppendIfChanged(stringBuilder, "Stretch(v5)", a.Stretch, g.Stretch);
 		AppendIfChanged(stringBuilder, "Squash(v5)", a.Squash, g.Squash);
@@ -1716,7 +1714,7 @@ internal sealed class SbChara : CharaCustomFunctionController
 		if (!SbMain.GloballyEnabled)
 		{
 			PendingRebuild = true;
-			SbMain.Log.LogInfo("[SoftBody] " + base.name + " rebuild request (" + reason + ") deferred (R4-11 global OFF. Handled when switched back ON)");
+			SbMain.Log.LogInfo("[SoftBody] " + base.name + " rebuild request (" + reason + ") deferred (global OFF. Handled when switched back ON)");
 			return;
 		}
 		if (!CanStartBuildNow || _emergencyDisabled)
@@ -1943,7 +1941,7 @@ internal sealed class SbChara : CharaCustomFunctionController
 		PendingRebuild = false;
 		_rebuildMeshWait = false;
 		_loadMesh = null;
-		SbSkin.ResetWorkerHangFatal("character rebuild: " + _rebuildReason + "(R15-1)");
+		SbSkin.ResetWorkerHangFatal("character rebuild: " + _rebuildReason);
 		RebuildAll();
 	}
 
@@ -2044,13 +2042,13 @@ internal sealed class SbChara : CharaCustomFunctionController
 		if (!SbMain.GloballyEnabled)
 		{
 			PendingRebuild = true;
-			SbMain.Log.LogInfo("[SoftBody] " + base.name + " build request deferred (R4-11 global OFF)");
+			SbMain.Log.LogInfo("[SoftBody] " + base.name + " build request deferred (global OFF)");
 			return;
 		}
 		int num = SbRig.CountBulksForOwner(this);
 		if (!CharacterEnabled)
 		{
-			// 1.0.14: a character the plugin is not switched on for is left
+			// A character the plugin is not switched on for is left
 			// exactly as it is - no build, no registration, no mesh restore,
 			// no colliders. Only what this plugin put on it earlier goes.
 			if (Bulks.Count > 0 || num > 0 || HasExtraPhysics)
@@ -2107,7 +2105,7 @@ internal sealed class SbChara : CharaCustomFunctionController
 		TargetDbTotal = list.Count + num2;
 		if (list.Count > 0)
 		{
-			// Release 1.0: say it whenever the plugin pauses the game's physics.
+			// Say it whenever the plugin pauses the game's physics.
 			List<string> paused = new List<string>();
 			foreach (DynamicBone_Ver02 db in list)
 			{
@@ -2122,7 +2120,7 @@ internal sealed class SbChara : CharaCustomFunctionController
 				SbSoft.RestoreOriginal(BodySmr);
 			}
 			_builtOnce = true;
-			SbMain.Log.LogInfo("[SoftBody] " + base.name + " R32-5 all groups OFF, not building (vanilla DynamicBone kept. Restored to original mesh)");
+			SbMain.Log.LogInfo("[SoftBody] " + base.name + " all groups OFF, not building (vanilla DynamicBone kept. Restored to original mesh)");
 			return;
 		}
 		if (list.Count == 0 && !ExtraActive)
@@ -2138,7 +2136,7 @@ internal sealed class SbChara : CharaCustomFunctionController
 			_builtOnce = true;
 			return;
 		}
-		SbMain.Log.LogInfo("[SoftBody] " + base.name + " build start (R3-2.4 reason=" + (string.IsNullOrEmpty(_rebuildReason) ? "first/unspecified" : _rebuildReason) + " frame=" + Time.frameCount + ")");
+		SbMain.Log.LogInfo("[SoftBody] " + base.name + " build start (reason=" + (string.IsNullOrEmpty(_rebuildReason) ? "first/unspecified" : _rebuildReason) + " frame=" + Time.frameCount + ")");
 		_rebuildReason = null;
 		ResolveBulks(list);
 		if (Bulks.Count == 0 && !ExtraActive)
@@ -2156,10 +2154,10 @@ internal sealed class SbChara : CharaCustomFunctionController
 				_builtOnce = true;
 				return;
 			}
-			SbMain.LogDetail("[SoftBody] " + base.name + " orig capture source (R3-2.1/.4)=" + SbSoft.LastCaptureSource);
+			SbMain.LogDetail("[SoftBody] " + base.name + " orig capture source=" + SbSoft.LastCaptureSource);
 			SbBindContext sbBindContext = BuildBindContext(isMune: true, orig);
 			SbBindContext sbBindContext2 = BuildBindContext(isMune: false, orig);
-			SbMain.LogDetail("[SoftBody] " + base.name + " R5-2 compute-space split: topology=bind(region axes/center vertex/up_anat/geodesic distance/azimuth/spokes/rings/adjacency/link pair selection/influenced-vertex set membership) / distance=world(pure rest skin while Suspended)(link rest length/CoG depth/influence radius/weight/rest nearest-neighbor median/gradient ratio distance) / R5-1 region basis to bone-local mapping=pure rotation via world+Gram-Schmidt. breast: " + sbBindContext.Debug + " / buttock: " + sbBindContext2.Debug);
+			SbMain.LogDetail("[SoftBody] " + base.name + " compute-space split: topology=bind(region axes/center vertex/up_anat/geodesic distance/azimuth/spokes/rings/adjacency/link pair selection/influenced-vertex set membership) / distance=world(pure rest skin while Suspended)(link rest length/CoG depth/influence radius/weight/rest nearest-neighbor median/gradient ratio distance) / region basis to bone-local mapping=pure rotation via world+Gram-Schmidt. breast: " + sbBindContext.Debug + " / buttock: " + sbBindContext2.Debug);
 			for (int j = 0; j < Bulks.Count; j++)
 			{
 				array2[j] = SbSkin.PrepareRegion(Bulks[j], BodySmr, Bulks[j].IsMune ? sbBindContext : sbBindContext2);
@@ -2282,10 +2280,10 @@ internal sealed class SbChara : CharaCustomFunctionController
 					.Append("(bind units x1000)")
 					.Append(" dot(up_anat, bind(0,1,0))=")
 					.Append(Vector3.Dot(sbBindContext.UpAnatBind, Vector3.up).ToString("F2"))
-					.Append("(R10-5 reference value)");
+					.Append("(reference value)");
 			}
 		}
-		stringBuilder.Append(" | R11-7 torso bone candidates (prefix match + `_s` variants. Names present in the bones array)=[");
+		stringBuilder.Append(" | torso bone candidates (prefix match + `_s` variants. Names present in the bones array)=[");
 		for (int k = 0; k < list2.Count; k++)
 		{
 			if (k > 0)
@@ -2297,7 +2295,7 @@ internal sealed class SbChara : CharaCustomFunctionController
 		stringBuilder.Append("] pair used=").Append((flag && flag2 && num4 > num3) ? (TorsoChainLowToHigh[num3] + "→" + TorsoChainLowToHigh[num4]) : "(could not be made)");
 		if (!sbBindContext.HasUp)
 		{
-			stringBuilder.Append("R10-5 up_anat(bind) could not be made from bones; using bind-space (0,1,0)").Append("(=mesh-local up direction. The HS2 body mesh is Y-up in bind) instead. World up is not used").Append(" [candidate bone presence: ")
+			stringBuilder.Append("up_anat(bind) could not be made from bones; using bind-space (0,1,0)").Append("(=mesh-local up direction. The HS2 body mesh is Y-up in bind) instead. World up is not used").Append(" [candidate bone presence: ")
 				.Append(DescribeTorsoChainPresence(orig))
 				.Append("]");
 		}
@@ -2798,13 +2796,13 @@ internal sealed class SbChara : CharaCustomFunctionController
 			bool flag = _dbReturnDoneBeforeTeardown && _dbReturnDoneFrame >= 0 && Time.frameCount - _dbReturnDoneFrame < 2;
 			if (_dbReturnDoneBeforeTeardown && !flag)
 			{
-				SbMain.Log.LogInfo("[SoftBody] R9-6 " + base.name + " emergency brake F0 handover flag is stale (set at frame=" + _dbReturnDoneFrame + " current frame=" + Time.frameCount + "), so treating it as invalid and doing the DB return as usual");
+				SbMain.Log.LogInfo("[SoftBody] " + base.name + " emergency brake F0 handover flag is stale (set at frame=" + _dbReturnDoneFrame + " current frame=" + Time.frameCount + "), so treating it as invalid and doing the DB return as usual");
 			}
 			_dbReturnDoneBeforeTeardown = false;
 			_dbReturnDoneFrame = -1;
 			if (flag)
 			{
-				SbMain.Log.LogInfo("[SoftBody] R8-8 " + base.name + " return to vanilla DynamicBone already done by emergency brake F0; skipped");
+				SbMain.Log.LogInfo("[SoftBody] " + base.name + " return to vanilla DynamicBone already done by emergency brake F0; skipped");
 			}
 			else
 			{
@@ -2831,12 +2829,12 @@ internal sealed class SbChara : CharaCustomFunctionController
 					}
 					catch (Exception ex)
 					{
-						SbMain.Log.LogInfo("[SoftBody] R7-11 " + base.name + " " + (sbBulk.GroupKey ?? "?") + " exception in DB return (ignored, continuing teardown): " + ex.Message);
+						SbMain.Log.LogInfo("[SoftBody] " + base.name + " " + (sbBulk.GroupKey ?? "?") + " exception in DB return (ignored, continuing teardown): " + ex.Message);
 					}
 				}
 				if (num > 0)
 				{
-					SbMain.LogDetail("[SoftBody] R7-11 " + base.name + " returned to vanilla DynamicBone before teardown: rest bone pose restored + particle reinit=" + num2 + "/" + num + "(succeeded)");
+					SbMain.LogDetail("[SoftBody] " + base.name + " returned to vanilla DynamicBone before teardown: rest bone pose restored + particle reinit=" + num2 + "/" + num + "(succeeded)");
 				}
 			}
 			for (int j = 0; j < Bulks.Count; j++)
@@ -2898,8 +2896,8 @@ internal sealed class SbChara : CharaCustomFunctionController
 			}
 			return;
 		}
-		SbMain.Log.LogInfo("[SoftBody] " + base.name + " " + text + "-group toggle=" + (enabled ? "ON" : "OFF") + " => R32-5 full per-group teardown + rebuild (same path as master OFF)");
-		RequestRebuild(text + "-group toggle=" + (enabled ? "ON" : "OFF") + "(R32-5)");
+		SbMain.Log.LogInfo("[SoftBody] " + base.name + " " + text + "-group toggle=" + (enabled ? "ON" : "OFF") + " => full per-group teardown + rebuild (same path as master OFF)");
+		RequestRebuild(text + "-group toggle=" + (enabled ? "ON" : "OFF"));
 	}
 
 	internal void ClearEmergencyAndRebuild(string reason)
@@ -2909,7 +2907,7 @@ internal sealed class SbChara : CharaCustomFunctionController
 		_retryExhausted = false;
 		_retryCount = 0;
 		_retryTimer = 0f;
-		SbMain.Log.LogInfo("[SoftBody] " + base.name + " clearing emergency stop and rebuilding (R3-3b trigger=" + reason + ")");
+		SbMain.Log.LogInfo("[SoftBody] " + base.name + " clearing emergency stop and rebuilding (trigger=" + reason + ")");
 		RequestRebuild("recovery from emergency stop: " + reason);
 	}
 
@@ -2978,16 +2976,16 @@ internal sealed class SbChara : CharaCustomFunctionController
 		};
 	}
 
-	/// <summary>1.0.14: the card had this plugin's data when it loaded.</summary>
+	/// <summary>The card had this plugin's data when it loaded.</summary>
 	private bool _hadOwnData;
 
-	/// <summary>1.0.14: the plugin was switched on for this character at some
+	/// <summary>The plugin was switched on for this character at some
 	/// point in this session.</summary>
 	private bool _everEnabled;
 
 	protected override void OnCardBeingSaved(GameMode currentGameMode)
 	{
-		// 1.0.14: a character the plugin was never switched on for, whose card
+		// A character the plugin was never switched on for, whose card
 		// had no data of it, gets none - its card stays as it was.
 		if (CharacterEnabled)
 		{
@@ -3063,7 +3061,7 @@ internal sealed class SbChara : CharaCustomFunctionController
 
 	private static void ReadGroupExtra(Dictionary<string, object> data, string prefix, SbGroupSettings g)
 	{
-		// 1.0.11: style and its sliders (older saves: Current, neutral).
+		// Style and its sliders (older saves: Current, neutral).
 		g.Style = SbStyle.Clamp(Mathf.RoundToInt(ReadFloat(data, prefix + ".Physics Style", SbStyle.Standard)));
 		g.KeepShape = Mathf.Clamp01(ReadFloat(data, prefix + ".Keep Shape", 0f));
 		g.ShapeSquash = Mathf.Clamp(ReadFloat(data, prefix + ".Shape Squash", 1f), 0f, 1.5f);
@@ -3212,7 +3210,7 @@ internal sealed class SbChara : CharaCustomFunctionController
 		}
 		if (emergencyDisabled)
 		{
-			SbMain.Log.LogInfo("[SoftBody] " + base.name + " OnReload(maintainState=" + maintainState + "): cleared the emergency stop flag (R4-16)");
+			SbMain.Log.LogInfo("[SoftBody] " + base.name + " OnReload(maintainState=" + maintainState + "): cleared the emergency stop flag");
 		}
 		if (!maintainState)
 		{
@@ -3227,11 +3225,11 @@ internal sealed class SbChara : CharaCustomFunctionController
 	}
 
 	/// <summary>
-	/// MeinaJelly: a character that carries no SoftBody data for a part gets
-	/// the mesh switched ON for it - the standard is "everything jelly".
-	/// MeinaForge alone starts them OFF; with the bone zones on by default the
-	/// window then showed the part as on (bones) while the mesh never built
-	/// until the part was switched off and on. Saved data always wins.
+	/// A character that carries no SoftBody data for a part gets the mesh
+	/// switched ON for it - the standard is "everything jelly". Otherwise,
+	/// with the bone zones on by default, the window would show the part as
+	/// on (bones) while the mesh never builds until the part is switched off
+	/// and on. Saved data always wins.
 	/// </summary>
 	private void MeshOnByDefault(Dictionary<string, object> data)
 	{
@@ -3239,7 +3237,7 @@ internal sealed class SbChara : CharaCustomFunctionController
 		{
 			return;
 		}
-		// Release 1.0: breasts and butt start OFF - the game's own physics
+		// Breasts and butt start OFF - the game's own physics
 		// (DynamicBone) keeps them until the user ticks "plugin physics".
 		if (data == null || !data.ContainsKey("mune.Enabled"))
 		{
@@ -3291,15 +3289,14 @@ internal sealed class SbChara : CharaCustomFunctionController
 			ReadGroup(d, prefix, sbGroupSettings);
 			if (!d.ContainsKey(prefix + ".Physics Style"))
 			{
-				// Saved at Some / Many before 1.0.3: the stronger levels.
+				// Older saves at Some / Many: the stronger levels.
 				SbUI.UpgradeMeshLevel103(sbGroupSettings, (prefix == "mune") ? 0 : ((prefix == "siri") ? 1 : (-1)));
-				// Saved at Little / Some: the standard (Many) since 1.0.7.
+				// Saved at Little / Some: up to the standard (Many).
 				SbUI.UpgradeMeshToStandard(sbGroupSettings, (prefix == "mune") ? 0 : ((prefix == "siri") ? 1 : (-1)));
 			}
-			// 1.0.16: the breast styles were made anew - a breast saved under
-			// an older revision takes its style's new settings (its sliders
-			// with it). Revision 4: Standard is revision 3's Realistic and
-			// Realistic the strong one; Soft is the same since revision 3.
+			// A breast saved under an older styles revision takes its
+			// style's current settings (its sliders with it) - a Soft breast
+			// only below revision 3, the last one that changed Soft.
 			float savedRevision = (prefix == "mune") ? ReadFloat(d, "mune.Style Revision", 0f) : 0f;
 			if (prefix == "mune" && savedRevision < (float)SbStyle.BreastRevision && (sbGroupSettings.Style != SbStyle.Soft || savedRevision < 3f))
 			{
@@ -3575,13 +3572,15 @@ internal sealed class SbChara : CharaCustomFunctionController
 		{
 			return;
 		}
+		// Contact > Thickness: every touching capsule a little thicker.
+		float thick = SbUnits.Len(SbMain.ContactThickM);
 		for (int i = 0; i < sources.Count; i++)
 		{
 			SbContactSource sbContactSource = sources[i];
 			int num = (own ? SbContactMask.Own(sbContactSource.Part, sbContactSource.Side) : SbContactMask.Other(sbContactSource.Part)) & bits;
 			if (num != 0 && sbContactSource.Update(invDt))
 			{
-				contactSnapshot.Add(sbContactSource.P0, sbContactSource.P1, sbContactSource.R, sbContactSource.V0, sbContactSource.V1, num, SbContactMask.Half(sbContactSource.Part) & num, sbContactSource.Part == SbContactPart.Hand);
+				contactSnapshot.Add(sbContactSource.P0, sbContactSource.P1, sbContactSource.R + thick, sbContactSource.V0, sbContactSource.V1, num, SbContactMask.Half(sbContactSource.Part) & num, sbContactSource.Part == SbContactPart.Hand);
 			}
 		}
 	}

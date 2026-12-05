@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Audit of the compiled plugin DLL with Mono.Cecil - the copy that ships with
+    BepInEx (BepInEx\core\Mono.Cecil.dll). See the header of Program.cs.
+      dotnet build tools\audit -c Release -p:CecilPath="<game>\BepInEx\core\Mono.Cecil.dll"
+      dotnet tools\audit\bin\Release\net10.0\audit.dll <plugin.dll> [report.txt]
+    CecilPath defaults to the game folder four levels up (the plugin's source
+    folder kept inside the game folder).
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <CecilPath Condition="'$(CecilPath)' == ''">$(MSBuildThisFileDirectory)..\..\..\..\BepInEx\core\Mono.Cecil.dll</CecilPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Mono.Cecil"><HintPath>$(CecilPath)</HintPath><Private>true</Private></Reference>
+  </ItemGroup>
+</Project>

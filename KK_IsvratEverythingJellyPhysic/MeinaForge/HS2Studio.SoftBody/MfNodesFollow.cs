@@ -385,7 +385,7 @@ internal static class MfNodesFollow
 	private static void TryInit()
 	{
 		_state = -1;
-		// Release 1.0: no AppDomain scan - the plugin is found by its GUID in
+		// No AppDomain scan - the plugin is found by its GUID in
 		// the BepInEx chainloader (already loaded; nothing is loaded here).
 		Type type = null;
 		try

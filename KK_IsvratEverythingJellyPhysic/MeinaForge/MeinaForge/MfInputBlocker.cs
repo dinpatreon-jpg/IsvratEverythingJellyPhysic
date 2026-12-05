@@ -11,13 +11,13 @@ namespace MeinaForge;
 /// Keeps input over the MeinaForge window from reaching Studio: the camera
 /// (Harmony prefixes on CameraControl) and Studio's own UI underneath.
 ///
-/// MeinaJelly fix (1.2.0). MeinaForge used to DISABLE the EventSystem while the
-/// mouse was over the window. EventSystem.current is then null, or a system
-/// without an input module, and other plugins read it every frame without a
-/// check - LockOnPlugin's hotkeys and KKAPI's tooltips threw a
-/// NullReferenceException per frame (thousands in output_log.txt).
+/// The EventSystem is never disabled while the mouse is over the window:
+/// EventSystem.current would then be null, or a system without an input
+/// module, and other plugins read it every frame without a check -
+/// LockOnPlugin's hotkeys and KKAPI's tooltips would throw a
+/// NullReferenceException per frame.
 ///
-/// Now the EventSystem stays on, exactly as the game set it up. Only the
+/// The EventSystem stays on, exactly as the game set it up. Only the
 /// input its modules read is swapped for <see cref="MfBlockedInput"/> (BaseInput
 /// is the hook Unity's own modules read the mouse and keys through): pointer
 /// far off screen, no buttons, no axes. Nothing under the window is hovered or
@@ -157,7 +157,7 @@ internal static class MfInputBlocker
 			_modules.Clear();
 			// A text field of Studio's UI that had focus would keep reading
 			// the keyboard while the user types into the window - let it go,
-			// as the old disabling of the EventSystem did.
+			// as disabling the EventSystem would.
 			if (flag && current.currentSelectedGameObject != null && !current.alreadySelecting)
 			{
 				current.SetSelectedGameObject(null);

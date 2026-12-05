@@ -112,12 +112,12 @@ internal sealed class SbVolumeMotion
 
 	internal float GeometricStrainLimit = 1.6f;
 
-	/// <summary>1.0.11: share (0..1) of the drawn breast's backward motion
+	/// <summary>Share (0..1) of the drawn breast's backward motion
 	/// toward the chest that is taken out - the breast swings and sways but
 	/// does not go flat. Only the drawn pose; the motion itself is unchanged.</summary>
 	internal float KeepShape;
 
-	/// <summary>1.0.7: how long the body has been still (s), from the drive's
+	/// <summary>How long the body has been still (s), from the drive's
 	/// input peak.</summary>
 	private float quietTime;
 

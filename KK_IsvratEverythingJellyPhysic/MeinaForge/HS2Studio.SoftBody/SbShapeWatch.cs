@@ -224,9 +224,9 @@ internal sealed class SbShapeWatch
 		int num = bones.Length;
 		for (int i = 0; i < num; i++)
 		{
-			// Rebuild only for a real shape change. 0.01 % (the old limit) is the
-			// noise of other plugins nudging cf_d_siri - every rebuild of that
-			// noise was a visible jump of the whole mesh.
+			// Rebuild only for a real shape change. 0.01 % is the noise of
+			// other plugins nudging cf_d_siri - every rebuild of that noise
+			// would be a visible jump of the whole mesh.
 			if (Differs(seenScl[i], builtScl[i], 0.003f))
 			{
 				what = "scale " + builtScl[i].ToString("F4") + " -> " + seenScl[i].ToString("F4");

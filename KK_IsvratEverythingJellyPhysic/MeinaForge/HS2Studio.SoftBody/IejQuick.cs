@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using BepInEx.Configuration;
 using KK_BellyThighPhysics;
 using MeinaForge;
 using UnityEngine;
@@ -7,12 +8,12 @@ using UnityEngine;
 namespace HS2Studio.SoftBody;
 
 /// <summary>
-/// The plugin's window (rebuilt in 1.0.2; look and widgets in IejKit,
+/// The plugin's window (look and widgets in IejKit,
 /// pictograms in IejGlyphs). Three views:
 ///  - Home: the character's power, the strength of everything, then every
 ///    zone as a tile by body area (pictogram = on/off, name = details,
 ///    bar = strength).
-///  - Zone: on/off, engine (mesh or bones), strength, and the few
+///  - Zone: on/off, which engine drives it, strength, and the few
 ///    sliders that matter for that engine - each one written straight into
 ///    the settings the engine reads every frame, with a live readout.
 ///  - Settings (gear): extras, apply to everyone, window, repair.
@@ -39,6 +40,8 @@ internal static class IejQuick
 
 	private const int ZonePupil = (int)JiggleGroup.Pupil;
 
+	private const int ZoneClothes = (int)JiggleGroup.Clothes;
+
 	private static readonly IejGlyph[] AreaGlyphs = new IejGlyph[6] { IejGlyph.AreaHead, IejGlyph.AreaFace, IejGlyph.AreaTorso, IejGlyph.AreaArms, IejGlyph.AreaLegs, IejGlyph.AreaOther };
 
 	private static readonly string[] Scales = new string[4] { "80%", "100%", "120%", "140%" };
@@ -47,9 +50,9 @@ internal static class IejQuick
 
 	private static readonly string[] MaxLabels = new string[4] { "200%", "300%", "400%", "500%" };
 
-	private static readonly string[] ReachLabels = new string[4] { "3 cm", "5 cm", "7 cm", "10 cm" };
-
-	private static readonly float[] ReachSteps = new float[4] { 0.03f, 0.05f, 0.07f, 0.1f };
+	/// <summary>Clothes reach while its slider is held (m; NaN = none). A
+	/// change rebuilds every character, so it is written only on release.</summary>
+	private static float _reachPending = float.NaN;
 
 	/// <summary>-2 = home, -3 = settings, 0.. = a zone.</summary>
 	private static int _view = ViewList;
@@ -230,7 +233,7 @@ internal static class IejQuick
 		Rect pill = new Rect(closeR.x - S(8f) - S(74f), S(16f), S(74f), S(28f));
 		Rect gear = new Rect(pill.x - S(6f) - S(32f), S(14f), S(32f), S(32f));
 		float right = back ? pill.x : gear.x;
-		if (!back && IejKit.IconButton(gear, IejGlyph.Gear, "Settings: breasts and butt (this plugin or the game), extras (contact, skirts, accessories), window size, repair", null, 17f))
+		if (!back && IejKit.IconButton(gear, IejGlyph.Gear, "Settings", null, 17f))
 		{
 			Go(ViewSettings);
 		}
@@ -266,7 +269,7 @@ internal static class IejQuick
 				IejKit.Glyph(new Rect(pill.x + S(10f), pill.y, S(16f), pill.height), IejGlyph.Power, fg, 14f);
 				IejKit.Text(new Rect(pill.x + S(30f), pill.y, pill.width - S(34f), pill.height), on ? "ON" : "OFF", 12f, bold: true, fg);
 			}
-			IejKit.Tip(pill, on ? "Physics is ON for this character. Click: off (every setting is kept)." : "Physics is OFF for this character. Click: on. Only characters switched on here get physics; the choice is saved with the scene.");
+			IejKit.Tip(pill, on ? "Physics on. Click: off (settings kept)." : "Physics off. Click: on.");
 			if (IejKit.Click(pill))
 			{
 				SetMaster(chara, jc, !on);
@@ -383,7 +386,7 @@ internal static class IejQuick
 		if (jc != null)
 		{
 			float value = jc.MasterGain;
-			if (StrengthRow(w, y, "Strength", ref value, "How much everything on this character moves. 100% = the standard: every zone starts strong - turn down what moves too much."))
+			if (StrengthRow(w, y, "Strength", ref value, "How much everything moves. 100% = standard."))
 			{
 				jc.MasterGain = value;
 			}
@@ -418,11 +421,11 @@ internal static class IejQuick
 		}
 	}
 
-	private const string GameWhy = "The game has its own jiggle for breasts and butt (DynamicBone). Two engines on the same flesh fight each other, so only one moves a part. On: this plugin moves it (mesh or bones, as chosen on the zone) and the game's own physics for that part is paused for this character. Off: the plugin leaves the part alone and the game's physics works as without the plugin - keep it off for the game's own look, or when another mod drives these bones.";
+	private const string GameWhy = "The game has its own jiggle for breasts and butt (DynamicBone). Two engines on the same flesh fight each other, so only one moves a part. On: this plugin moves it (its mesh flesh, on bones only while the mesh engine is not running) and the game's own physics for that part is paused for this character. Off: the plugin leaves the part alone and the game's physics works as without the plugin - keep it off for the game's own look, or when another mod drives these bones.";
 
 	private static readonly GUIContent _gameWhy = new GUIContent(GameWhy);
 
-	/// <summary>Settings (1.0.3, moved from Home): breasts and butt - this
+	/// <summary>Settings: breasts and butt - this
 	/// plugin's physics or the game's own (DynamicBone), never both.</summary>
 	private static float GameSection(float w, float y, SbChara chara, BellyThighPhysicsController jc)
 	{
@@ -454,7 +457,7 @@ internal static class IejQuick
 			IejKit.Text(new Rect(r.x + S(46f), r.y + S(7f), sw.x - r.x - S(50f), S(18f)), title, 12.5f, bold: true, IejKit.Ink);
 			IejKit.Text(new Rect(r.x + S(46f), r.y + S(25f), sw.x - r.x - S(50f), S(16f)), on ? "this plugin's physics" : "the game's physics", 10.5f, bold: false, on ? IejKit.Pink : IejKit.Mute);
 		}
-		string tip = "On: this plugin moves the " + what + ", and the game's own " + what + " physics (DynamicBone) is paused for this character. Off: the plugin leaves the " + what + " alone and the game's physics works in full.";
+		string tip = "On: this plugin. Off: the game's own " + what + " physics.";
 		bool v = IejKit.Switch(sw, on, enabled: true, tip);
 		IejKit.Tip(r, tip);
 		if (v != on || IejKit.Click(r))
@@ -486,7 +489,7 @@ internal static class IejQuick
 			}
 			Rect sw = new Rect(w - S(16f) - S(36f), y + S(10f), S(36f), S(20f));
 			bool any = onCount > 0;
-			bool v = IejKit.Switch(sw, any, enabled: true, any ? ("Switch every " + name.ToLowerInvariant() + " zone off (settings are kept)") : ("Switch every " + name.ToLowerInvariant() + " zone on"));
+			bool v = IejKit.Switch(sw, any, enabled: true, any ? ("Switch every " + name.ToLowerInvariant() + " zone off") : ("Switch every " + name.ToLowerInvariant() + " zone on"));
 			if (v != any)
 			{
 				SbUI.QuickSetSection(chara, jc, area, v);
@@ -528,7 +531,7 @@ internal static class IejQuick
 		if (zone != ZonePupil)
 		{
 			bool mesh2 = SbUI.QuickIsMesh(chara, jc, zone);
-			IejKit.Tip(new Rect(r.xMax - S(26f), r.y + S(8f), S(18f), S(18f)), mesh2 ? "Mesh engine: the flesh itself is simulated" : "Bone engine: the deform bones swing on springs");
+			IejKit.Tip(new Rect(r.xMax - S(26f), r.y + S(8f), S(18f), S(18f)), mesh2 ? "Mesh: the flesh is simulated" : "Bones: the bones swing");
 		}
 		if (jc != null)
 		{
@@ -597,7 +600,7 @@ internal static class IejQuick
 			}
 			else
 			{
-				line = (mesh && SbUI.OneMode(zone)) ? "On - the whole part swings and its flesh moves" : (mesh ? "On - mesh: the flesh itself is simulated" : "On - bones: the deform bones swing");
+				line = (!mesh) ? "On - bones: the deform bones swing" : ((zone == ZoneBreast || zone == ZoneButt) ? "On - the whole part swings and its flesh moves" : "On - its flesh moves, held at the joints");
 				c = mesh ? IejKit.Peach : IejKit.Lilac;
 			}
 			IejKit.Text(new Rect(hero.x + S(68f), hero.y + S(36f), sw.x - hero.x - S(72f), S(18f)), line, 11.5f, bold: false, c);
@@ -609,23 +612,10 @@ internal static class IejQuick
 			GUIUtility.ExitGUI();
 		}
 		y += S(78f);
-		if (SbUI.QuickMeshCapable(chara, jc, zone))
-		{
-			Rect eng = new Rect(S(12f), y, w - S(24f), S(38f));
-			int cur = mesh ? 0 : 1;
-			int pick = IejKit.Segments(eng, new string[2] { "Mesh", "Bones" }, new IejGlyph[2] { IejGlyph.Mesh, IejGlyph.Bone }, cur, 12.5f);
-			IejKit.Tip(eng, "Engine of this part.\nMesh: the flesh itself is simulated (tissue, volume, contact).\nBones: the deform bones swing on springs.\nOnly one drives the part at a time.");
-			if (pick != cur && pick >= 0)
-			{
-				SbUI.QuickSetEngine(chara, jc, zone, pick == 0);
-				GUIUtility.ExitGUI();
-			}
-			y += S(48f);
-		}
 		if (jc != null)
 		{
 			float gain = jc.ZoneGain[zone];
-			if (StrengthRow(w, y, "Strength", ref gain, "How much " + title + " moves, on top of the settings below. 100% = as set."))
+			if (StrengthRow(w, y, "Strength", ref gain, "How much " + title + " moves. 100% = as set."))
 			{
 				jc.ZoneGain[zone] = gain;
 			}
@@ -635,17 +625,21 @@ internal static class IejQuick
 		int style = styled ? SbUI.QuickZoneStyle(chara, jc, zone) : SbStyle.Standard;
 		if (styled)
 		{
-			IejKit.Caption(new Rect(S(16f), y, w - S(32f), S(16f)), "Physics style", ((zone == ZoneBreast) ? BreastStyleNotes : StyleNotes)[Mathf.Clamp(style, 0, 3)]);
+			IejKit.Caption(new Rect(S(16f), y, w - S(32f), S(16f)), "Physics mode", ((zone == ZoneBreast) ? BreastStyleNotes : StyleNotes)[Mathf.Clamp(style, 0, 3)]);
 			y += S(22f);
 			Rect sseg = new Rect(S(12f), y, w - S(24f), S(38f));
 			int sp = IejKit.Segments(sseg, SbStyle.Names, StyleGlyphs, style, 11.5f);
 			IejKit.Tip(sseg, (zone == ZoneBreast) ? BreastStyleHelp : StyleHelp);
 			if (sp != style && sp >= 0)
 			{
-				SbUI.QuickApplyStyle(chara, jc, zone, sp);
+				SwitchStyleKeepSliders(chara, jc, zone, style, sp);
 				GUIUtility.ExitGUI();
 			}
-			y += S(48f);
+			if (IejKit.Repaint)
+			{
+				IejKit.Text(new Rect(S(16f), y + S(41f), w - S(32f), S(15f)), "Each mode is its own physics, not a slider preset - your sliders stay.", 10.5f, bold: false, IejKit.Mute);
+			}
+			y += S(64f);
 		}
 		int standard = SbUI.QuickZoneStandard(chara, jc, zone);
 		bool atStandard = styled ? SbUI.QuickZoneAtStyle(chara, jc, zone) : (SbUI.QuickZoneLevel(chara, jc, zone) == standard);
@@ -673,11 +667,11 @@ internal static class IejQuick
 			}
 			yy += S(6f);
 			Rect reset = new Rect(S(12f), yy, w - S(24f), S(36f));
-			// A styled part goes back to its style (butt and thighs saved in
-			// Soft / Realistic before 1.0.15 get the new values this way; a
-			// breast saved before 1.0.16 gets them on load).
+			// A styled part goes back to its style's own values.
 			string home = (styled && style != SbStyle.Game) ? SbStyle.Names[SbStyle.Clamp(style)] : "Standard";
-			if (Visible(yy, reset.height, view.height) && IejKit.Button(reset, atStandard ? (home + " - nothing changed") : ("Back to " + home), IejGlyph.Reset, IejKit.Look.Ghost, !atStandard, "Every slider above back to " + home + " (strength stays as it is)"))
+			string resetOn = styled ? ("Sliders to " + home + " defaults") : ("Back to " + home);
+			string resetOff = styled ? ("Sliders at " + home + " defaults") : (home + " - nothing changed");
+			if (Visible(yy, reset.height, view.height) && IejKit.Button(reset, atStandard ? resetOff : resetOn, IejGlyph.Reset, IejKit.Look.Ghost, !atStandard, "Every slider to " + home + "'s own values. Strength stays."))
 			{
 				if (styled)
 				{
@@ -690,12 +684,198 @@ internal static class IejQuick
 				GUIUtility.ExitGUI();
 			}
 			yy += S(48f);
+			if (zone == ZoneClothes)
+			{
+				yy = ClothFitSection(w, yy, view.height);
+			}
 			_hZone = yy - top;
 		}
 		finally
 		{
 			EndScroll(view, ref _scrollZone, _hZone);
 		}
+	}
+
+	// ------------------------------------------------------------------
+	// Clothes page: how garments keep clear of the moving flesh (every
+	// character, mesh flesh - SbSkin's cloth floor via SbMain.ApplyClothFit)
+	// ------------------------------------------------------------------
+
+	private static readonly List<Knob> _fitKnobs = new List<Knob>();
+
+	private static ConfigEntry<float>[] _fitEntries;
+
+	private static float ClothFitSection(float w, float y, float viewH)
+	{
+		if (SbMain.CfgClothOffsetMm == null)
+		{
+			return y;
+		}
+		if (_fitKnobs.Count == 0)
+		{
+			BuildFitKnobs();
+		}
+		if (Visible(y, S(24f), viewH))
+		{
+			IejKit.Caption(new Rect(S(16f), y + S(4f), w - S(32f), S(16f)), "Through the body", "every character, mesh");
+		}
+		y += S(28f);
+		for (int i = 0; i < _fitKnobs.Count; i++)
+		{
+			if (Visible(y, S(KnobH), viewH))
+			{
+				KnobRow(w, y, _fitKnobs[i]);
+			}
+			y += S(KnobH);
+		}
+		y += S(6f);
+		bool standard = EntriesStandard(_fitEntries);
+		Rect reset = new Rect(S(12f), y, w - S(24f), S(36f));
+		if (Visible(y, reset.height, viewH) && IejKit.Button(reset, standard ? "Standard fit - nothing changed" : "Back to the standard fit", IejGlyph.Reset, IejKit.Look.Ghost, !standard, "All six back to standard."))
+		{
+			for (int i = 0; i < _fitEntries.Length; i++)
+			{
+				_fitEntries[i].Value = (float)_fitEntries[i].DefaultValue;
+			}
+			GUIUtility.ExitGUI();
+		}
+		return y + S(48f);
+	}
+
+	private static void BuildFitKnobs()
+	{
+		_fitEntries = new ConfigEntry<float>[6] { SbMain.CfgClothOffsetMm, SbMain.CfgClothGapKept, SbMain.CfgClothRoomMm, SbMain.CfgClothRoomShare, SbMain.CfgClothHeldCm, SbMain.CfgClothInsideCm };
+		_fitKnobs.Add(FitKnob(IejGlyph.Clothes, "Offset", "skin-tight", "further off", SbMain.CfgClothOffsetMm, 0f, 6f, 0.1f, v => v.ToString("0.0") + " mm", "Extra gap garments keep above the flesh while it moves under them: the first fix when skin shows through tights, shorts or a jacket under strong shaking. It fades in with the motion, so a still body keeps the game's exact fit."));
+		_fitKnobs.Add(FitKnob(IejGlyph.Squash, "Gap kept", "may close", "keeps all", SbMain.CfgClothGapKept, 0.5f, 1f, 0.01f, v => Mathf.RoundToInt(v * 100f) + "%", "How much of its own gap above the skin a garment keeps while the flesh moves. 100% = the gap it has in the pose stays as it is; lower lets the flesh come closer before the garment gives way."));
+		_fitKnobs.Add(FitKnob(IejGlyph.Gauge, "Room on a swing", "none", "wide", SbMain.CfgClothRoomMm, 0f, 10f, 0.1f, v => v.ToString("0.0") + " mm", "The most extra room a garment gets while the skin under it swings outward (the skin held under tights and shorts keeps the same room). Higher = no patches of skin through the fabric at the top of a swing."));
+		_fitKnobs.Add(FitKnob(IejGlyph.Side, "Room per swing", "small", "large", SbMain.CfgClothRoomShare, 0f, 0.5f, 0.01f, v => Mathf.RoundToInt(v * 100f) + "%", "Share of the skin's outward swing added as that room, up to Room on a swing."));
+		_fitKnobs.Add(FitKnob(IejGlyph.UpDown, "Held up to", "close only", "loose too", SbMain.CfgClothHeldCm, 1f, 7f, 0.1f, v => v.ToString("0.0") + " cm", "Garment points up to this far above the skin are kept off it; farther ones (a skirt's hem, a loose coat) hang free. Raise it when a loose top or a skirt lets the flesh through. Works within Clothes reach (settings)."));
+		_fitKnobs.Add(FitKnob(IejGlyph.FrontBack, "Inside up to", "none", "deep", SbMain.CfgClothInsideCm, 0f, 3f, 0.1f, v => v.ToString("0.0") + " cm", "Garment points that sit inside the skin already in the game's own pose (tights, a tight waistband) are kept from sinking deeper - up to this depth. Raise it when tight clothes sink into moving flesh."));
+	}
+
+	private static bool EntriesStandard(ConfigEntry<float>[] entries)
+	{
+		for (int i = 0; i < entries.Length; i++)
+		{
+			if (Mathf.Abs(entries[i].Value - (float)entries[i].DefaultValue) > 1e-4f)
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	// ------------------------------------------------------------------
+	// Settings: Clothes reach (a slider in the Extras card) and Contact
+	// ------------------------------------------------------------------
+
+	/// <summary>Clothes reach, 2-25 cm in steps of 0.5 cm. Shown from the
+	/// held value while the slider is dragged; written when it is let go
+	/// (a double-click writes at once).</summary>
+	private static void ClothReachSlider(Rect card, float ry, Rect lab)
+	{
+		ConfigEntry<float> e = SbMain.CfgClothReachM;
+		float cm = (float.IsNaN(_reachPending) ? e.Value : _reachPending) * 100f;
+		float def = (float)e.DefaultValue * 100f;
+		bool mod = Mathf.Abs(cm - def) > 0.01f;
+		Rect val = new Rect(card.xMax - S(12f) - S(54f), ry, S(54f), S(40f));
+		if (IejKit.Repaint)
+		{
+			IejKit.Text(val, cm.ToString("0.#") + " cm", 12f, bold: mod, mod ? IejKit.Pink : IejKit.Sub, TextAnchor.MiddleRight);
+		}
+		float nv = IejKit.Slider(new Rect(lab.xMax, ry + S(9f), val.x - lab.xMax - S(4f), S(22f)), cm, 2f, SbMain.ClothReachMaxM * 100f, def, IejKit.Pink);
+		if (Mathf.Abs(nv - cm) > 1e-4f)
+		{
+			_reachPending = Mathf.Clamp(Mathf.Round(nv * 2f) * 0.5f, 2f, SbMain.ClothReachMaxM * 100f) * 0.01f;
+		}
+		if (!float.IsNaN(_reachPending) && GUIUtility.hotControl == 0)
+		{
+			float m = _reachPending;
+			_reachPending = float.NaN;
+			if (Mathf.Abs(m - e.Value) > 1e-4f)
+			{
+				e.Value = m;
+			}
+		}
+	}
+
+	private static readonly List<Knob> _contactKnobs = new List<Knob>();
+
+	private static ConfigEntry<float>[] _contactEntries;
+
+	/// <summary>How bodies press the flesh, for every character: the touching
+	/// capsules' thickness, the depth at which a body passes through, how fast
+	/// the flesh gives way (SbMain.ApplyContactTune).</summary>
+	private static float ContactSection(float w, float y, float viewH, bool contact)
+	{
+		if (SbMain.CfgContactThickMm == null)
+		{
+			return y;
+		}
+		if (_contactKnobs.Count == 0)
+		{
+			BuildContactKnobs();
+		}
+		if (Visible(y, S(16f), viewH))
+		{
+			IejKit.Caption(new Rect(S(16f), y, w - S(32f), S(16f)), "Contact - how bodies press", contact ? "every character" : "Contact is off");
+		}
+		y += S(22f);
+		for (int i = 0; i < _contactKnobs.Count; i++)
+		{
+			if (Visible(y, S(KnobH), viewH))
+			{
+				KnobRow(w, y, _contactKnobs[i]);
+			}
+			y += S(KnobH);
+		}
+		y += S(6f);
+		bool standard = EntriesStandard(_contactEntries);
+		Rect reset = new Rect(S(12f), y, w - S(24f), S(36f));
+		if (Visible(y, reset.height, viewH) && IejKit.Button(reset, standard ? "Standard contact - nothing changed" : "Back to the standard contact", IejGlyph.Reset, IejKit.Look.Ghost, !standard, "All three back to standard."))
+		{
+			for (int i = 0; i < _contactEntries.Length; i++)
+			{
+				_contactEntries[i].Value = (float)_contactEntries[i].DefaultValue;
+			}
+			GUIUtility.ExitGUI();
+		}
+		return y + S(52f);
+	}
+
+	private static void BuildContactKnobs()
+	{
+		_contactEntries = new ConfigEntry<float>[3] { SbMain.CfgContactThickMm, SbMain.CfgContactDeepCm, SbMain.CfgContactGiveWay };
+		_contactKnobs.Add(FitKnob(IejGlyph.Contact, "Thickness", "as the game", "thicker", SbMain.CfgContactThickMm, 0f, 30f, 0.5f, v => v.ToString("0.#") + " mm", "Extra thickness of every touching body. The game's colliders are often thinner than the body you see, so it sinks into the flesh before it touches it; thicker = the flesh gives way earlier. Mesh legs, butt and arms and the bone zones; the breasts' fine contact feels the real body surface. Works while Contact is on."));
+		_contactKnobs.Add(FitKnob(IejGlyph.FrontBack, "Passes through at", "sooner", "deeper", SbMain.CfgContactDeepCm, 2f, 25f, 0.5f, v => v.ToString("0.#") + " cm", "A body sunk deeper than this into the flesh passes through it instead of pushing it, as in the game (the push fades out around this depth). Higher = deep presses still dent; lower = bodies that overlap a lot leave the flesh alone."));
+		_contactKnobs.Add(FitKnob(IejGlyph.Speed, "Give way", "slowly", "at once", SbMain.CfgContactGiveWay, 0.25f, 4f, 0.05f, v => "x" + v.ToString("0.00"), "How fast the flesh gets out of a touching body's way. Higher = less clipping on quick touches; very high can make the flesh twitch."));
+	}
+
+	private static Knob FitKnob(IejGlyph glyph, string label, string low, string high, ConfigEntry<float> e, float min, float max, float step, Func<float, string> show, string help)
+	{
+		return new Knob
+		{
+			Glyph = glyph,
+			Label = label,
+			Low = low,
+			High = high,
+			Min = min,
+			Max = max,
+			Ref = (float)e.DefaultValue,
+			Get = () => e.Value,
+			// Rounded to the slider's step: the config is written on every
+			// change, and a drag would otherwise write it every frame.
+			Set = delegate(float v)
+			{
+				float r = Mathf.Clamp(Mathf.Round(v / step) * step, min, max);
+				if (Mathf.Abs(r - e.Value) > step * 0.5f)
+				{
+					e.Value = r;
+				}
+			},
+			Show = () => show(e.Value),
+			Help = help
+		};
 	}
 
 	private static string Summary(BellyThighPhysicsController jc, int zone, int kind)
@@ -735,7 +915,7 @@ internal static class IejQuick
 	}
 
 	// ------------------------------------------------------------------
-	// The sliders of a zone (1.0.2: only what matters, each one checked to
+	// The sliders of a zone (only what matters, each one checked to
 	// reach the engine every frame - see the engines' Prepare / Configure)
 	// ------------------------------------------------------------------
 
@@ -897,14 +1077,72 @@ internal static class IejQuick
 
 	private static readonly string[] StyleNotes = new string[4] { "soft, swings wide", "the standard", "firm, settles fast", "the game's own physics" };
 
-	/// <summary>1.0.16 (breast styles revision 4): the breast's own notes -
+	/// <summary>The breast's own notes -
 	/// Standard is the heavy swing that keeps its shape, Realistic the strong
 	/// one, not the butt's and thighs' quick settle.</summary>
 	private static readonly string[] BreastStyleNotes = new string[4] { "soft, slow, rings out long", "heavy, keeps its shape", "strongest: punchy, squeezes, settles fast", "the game's own physics" };
 
-	private const string BreastStyleHelp = "Soft: soft, heavy flesh. The breast swings slowly and wide, rings out long and changes its shape as it moves - squeezes and spreads, sways to the sides.\nStandard (the default): heavy flesh on a firm root - it moves as one piece and keeps its rounded shape, big swings are braked.\nRealistic: the strongest. Heavy flesh that answers a move at once and swings furthest (big swings are not braked); it squeezes on the way up and stretches on the way down, a wave runs through it, it turns hard at the ends - and settles in one or two swings.\nGame: this part switched off - the game's own breast physics is back.\nEvery slider below starts from the style; the button under them returns to it.";
+	private const string BreastStyleHelp = "Each mode is its own physics. Your sliders stay.\nSoft: slow, wide, changes shape.\nStandard: heavy, keeps its shape.\nRealistic: strongest, squeezes, settles fast.\nGame: the game's own physics.";
 
-	private const string StyleHelp = "Soft: soft flesh that swings wide. The butt and thighs wobble in themselves (about 1.4x the standard's motion) and ring out long.\nStandard: the default.\nRealistic: firm flesh that settles fast (about 0.75x) - in a few swings; the butt is pressed in only a little.\nGame: this part switched off - the game's own physics (butt) is back; the thighs simply stop moving.\nEvery slider below starts from the style; the button under them returns to it.";
+	private const string StyleHelp = "Each mode is its own physics. Your sliders stay.\nSoft: wobbly, swings wide.\nStandard: the default.\nRealistic: firm, settles fast.\nGame: the game's own physics.";
+
+	/// <summary>A new physics mode for the zone that leaves every slider as
+	/// the user set it, in both engines: the mode changes the physics under
+	/// the sliders (mass, root, rebound, amplitude, how the flesh turns at
+	/// the ends), not their values. The button under the sliders takes the
+	/// mode's own values; a double-click takes one slider's. Back from Game
+	/// the zone comes on with the sliders it had.</summary>
+	private static void SwitchStyleKeepSliders(SbChara chara, BellyThighPhysicsController jc, int zone, int from, int to)
+	{
+		if (to == SbStyle.Game)
+		{
+			SbUI.QuickApplyStyle(chara, jc, zone, to);
+			return;
+		}
+		if (from == SbStyle.Game)
+		{
+			SbUI.QuickSetZone(chara, jc, zone, on: true);
+			from = SbUI.QuickZoneStyle(chara, jc, zone);
+			if (from == SbStyle.Game)
+			{
+				SbUI.QuickApplyStyle(chara, jc, zone, to);
+				return;
+			}
+		}
+		List<Knob> kept = new List<Knob>();
+		List<float> was = new List<float>();
+		int shown = SbUI.QuickKnobKind(chara, jc, zone);
+		KeepKnobs(chara, jc, zone, shown, 10 + SbStyle.Clamp(from), kept, was);
+		if (shown != 0 && jc != null)
+		{
+			KeepKnobs(chara, jc, zone, 0, 10 + SbStyle.Clamp(from), kept, was);
+		}
+		SbUI.QuickApplyStyle(chara, jc, zone, to);
+		for (int i = 0; i < kept.Count; i++)
+		{
+			if (Mathf.Abs(kept[i].Get() - was[i]) > 1e-5f)
+			{
+				kept[i].Set(was[i]);
+			}
+		}
+		_knobsFor = null;
+	}
+
+	private static void KeepKnobs(SbChara chara, BellyThighPhysicsController jc, int zone, int kind, int level, List<Knob> kept, List<float> was)
+	{
+		if ((kind != 0 && kind != 1 && kind != 2) || (kind == 0 && jc == null) || (kind != 0 && chara == null))
+		{
+			return;
+		}
+		// Knobs keeps one list: a cleared key makes it build this kind's.
+		_knobsFor = null;
+		List<Knob> list = Knobs(chara, jc, zone, kind, level);
+		for (int i = 0; i < list.Count; i++)
+		{
+			kept.Add(list[i]);
+			was.Add(list[i].Get());
+		}
+	}
 
 	private static float InwardOf(SbGroupSettings s)
 	{
@@ -988,7 +1226,7 @@ internal static class IejQuick
 			Rect card = new Rect(S(12f), y, w - S(24f), S(44f) * 7f + S(8f));
 			IejKit.Card(card);
 			float ry = card.y + S(4f);
-			if (SwitchRow(card, ref ry, IejGlyph.Contact, "Contact", "Bodies dent each other's flesh and push it: other characters and this character's own hands. Every character, mesh and bones.", contact, enabled: true, out var nv))
+			if (SwitchRow(card, ref ry, IejGlyph.Contact, "Contact", "Bodies dent each other's flesh. Every character.", contact, enabled: true, out var nv))
 			{
 				if (SbMain.CfgMeshContact != null)
 				{
@@ -999,23 +1237,23 @@ internal static class IejQuick
 					BellyThighPhysicsPlugin.BoneContact.Value = nv;
 				}
 			}
-			if (SwitchRow(card, ref ry, IejGlyph.OwnHands, "Own hands press", "This character's own hands and arms dent its own legs, butt and belly; its own hands and thighs dent its own breasts (never its arms). Needs Contact.", SbMain.MeshContactSelf, contact, out nv) && SbMain.CfgMeshContactSelf != null)
+			if (SwitchRow(card, ref ry, IejGlyph.OwnHands, "Own hands press", "Own hands dent own body. Needs Contact.", SbMain.MeshContactSelf, contact, out nv) && SbMain.CfgMeshContactSelf != null)
 			{
 				SbMain.CfgMeshContactSelf.Value = nv;
 			}
-			if (SwitchRow(card, ref ry, IejGlyph.Breast, "Breast contact", "This character's mesh breasts: the fine contact - fingers sink in, flesh is squeezed out. Needs Contact.", breastContact, contact && chara != null && chara.Mune != null, out nv))
+			if (SwitchRow(card, ref ry, IejGlyph.Breast, "Breast contact", "Fingers sink into the breasts. Needs Contact.", breastContact, contact && chara != null && chara.Mune != null, out nv))
 			{
 				chara.Mune.ContactOn = nv;
 			}
-			if (SwitchRow(card, ref ry, IejGlyph.Skirt, "Skirts follow", "Skirts and other hanging garments move with the butt and thighs, so the flesh does not pass through them. Characters rebuild after a change (a second).", SbMain.SkirtFollow, enabled: true, out nv) && SbMain.CfgSkirtFollow != null)
+			if (SwitchRow(card, ref ry, IejGlyph.Skirt, "Skirts follow", "Skirts move with butt and thighs.", SbMain.SkirtFollow, enabled: true, out nv) && SbMain.CfgSkirtFollow != null)
 			{
 				SbMain.CfgSkirtFollow.Value = nv;
 			}
-			if (SwitchRow(card, ref ry, IejGlyph.Bracelet, "Accessories follow", "Bracelets, armbands, garters and anklets ride the flesh of the arm or leg they sit on.", SbMain.AccessoryFollow, enabled: true, out nv) && SbMain.CfgAccessoryFollow != null)
+			if (SwitchRow(card, ref ry, IejGlyph.Bracelet, "Accessories follow", "Bracelets, garters, anklets ride the flesh.", SbMain.AccessoryFollow, enabled: true, out nv) && SbMain.CfgAccessoryFollow != null)
 			{
 				SbMain.CfgAccessoryFollow.Value = nv;
 			}
-			if (SwitchRow(card, ref ry, IejGlyph.Ik, "Swing under IK", "Hips, knees, ankles, shoulders and elbows keep swinging while Studio IK poses the limb. Off: IK limbs stay exactly as posed.", ik, BellyThighPhysicsPlugin.SwingIkJoints != null, out nv))
+			if (SwitchRow(card, ref ry, IejGlyph.Ik, "Swing under IK", "Joints swing under Studio IK. Off: exact IK pose.", ik, BellyThighPhysicsPlugin.SwingIkJoints != null, out nv))
 			{
 				BellyThighPhysicsPlugin.SwingIkJoints.Value = nv;
 			}
@@ -1025,30 +1263,17 @@ internal static class IejQuick
 				IejKit.Glyph(new Rect(card.x + S(12f), ry, S(20f), S(40f)), IejGlyph.Clothes, IejKit.Sub, 15f);
 				IejKit.Text(reachLab, "Clothes reach", 12.5f, bold: true, SbMain.CfgClothReachM != null ? IejKit.Ink : IejKit.Mute);
 			}
-			IejKit.Tip(reachLab, "How far from the soft flesh a garment still moves with it. Larger = fewer clip-throughs (a skirt hanging off the butt), a little more work when a character is built.");
+			IejKit.Tip(reachLab, "How far from the flesh clothes still follow it. Only clothes. Applied on release.");
 			if (SbMain.CfgClothReachM != null)
 			{
-				float cur = SbMain.CfgClothReachM.Value;
-				int idx = 0;
-				for (int i = 1; i < ReachSteps.Length; i++)
-				{
-					if (Mathf.Abs(ReachSteps[i] - cur) < Mathf.Abs(ReachSteps[idx] - cur))
-					{
-						idx = i;
-					}
-				}
-				int pick = IejKit.Segments(new Rect(reachLab.xMax, ry + S(5f), card.xMax - S(12f) - reachLab.xMax, S(30f)), ReachLabels, null, idx, 11.5f);
-				if (pick != idx && pick >= 0)
-				{
-					SbMain.CfgClothReachM.Value = ReachSteps[pick];
-					GUIUtility.ExitGUI();
-				}
+				ClothReachSlider(card, ry, reachLab);
 			}
 			y = card.yMax + S(16f);
+			y = ContactSection(w, y, view.height, contact);
 			y = PerformanceSection(w, y, chara);
 			IejKit.Caption(new Rect(S(16f), y, w - S(32f), S(16f)), "Scene");
 			y += S(22f);
-			if (IejKit.Button(new Rect(S(12f), y, w - S(24f), S(38f)), "Apply this character to everyone", IejGlyph.People, IejKit.Look.Ghost, jc != null, "Every character in the scene gets this one's zone settings and styles, strengths, zone switches and power switch."))
+			if (IejKit.Button(new Rect(S(12f), y, w - S(24f), S(38f)), "Apply this character to everyone", IejGlyph.People, IejKit.Look.Ghost, jc != null, "Copy this character's settings to all."))
 			{
 				SbUI.QuickApplyToEveryone(chara, jc);
 				GUIUtility.ExitGUI();
@@ -1073,27 +1298,37 @@ internal static class IejQuick
 			}
 			y += S(46f);
 			int mi = Mathf.Clamp(Mathf.RoundToInt(MfShell.StrengthMaxSetting) - 2, 0, 3);
-			int mp = LabeledSegments(w, y, IejGlyph.Gauge, "Strength up to", MaxLabels, mi, "How far every strength slider goes. Above 200% the engines' own safety limits still hold the motion, so the very top may look the same.");
+			int mp = LabeledSegments(w, y, IejGlyph.Gauge, "Strength up to", MaxLabels, mi, "How far the strength sliders go.");
 			if (mp != mi && mp >= 0)
 			{
 				MfShell.StrengthMaxSetting = mp + 2;
-				GUIUtility.ExitGUI();
-			}
-			y += S(58f);
+					GUIUtility.ExitGUI();
+				}
+				y += S(58f);
+				IejKit.Caption(new Rect(S(16f), y, w - S(32f), S(16f)), "Log");
+				y += S(22f);
+				Rect logCard = new Rect(S(12f), y, w - S(24f), S(48f));
+				IejKit.Card(logCard);
+				float ly = logCard.y + S(4f);
+				if (SwitchRow(logCard, ref ly, IejGlyph.Wrench, "Debug mode (log)", "Detailed log for finding a problem. Off: no log.", MfLog.On, MfLog.Entry != null, out var logOn))
+				{
+					MfLog.Entry.Value = logOn;
+				}
+				y = logCard.yMax + S(16f);
 			if (jc != null)
 			{
 				IejKit.Caption(new Rect(S(16f), y, w - S(32f), S(16f)), "Repair");
 				y += S(22f);
 				float third = Mathf.Floor((w - S(24f) - S(16f)) / 3f);
-				if (IejKit.Button(new Rect(S(12f), y, third, S(36f)), "Find bones", IejGlyph.Wrench, IejKit.Look.Ghost, enabled: true, "Find the skeleton again (after an uncensor or body swap)."))
+				if (IejKit.Button(new Rect(S(12f), y, third, S(36f)), "Find bones", IejGlyph.Wrench, IejKit.Look.Ghost, enabled: true, "After an uncensor or body swap."))
 				{
 					jc.SetupBones();
 				}
-				if (IejKit.Button(new Rect(S(12f) + third + S(8f), y, third, S(36f)), "Fix pose", IejGlyph.Reset, IejKit.Look.Ghost, enabled: true, "The game rebuilds every deform bone from its own data: the cure for a character that stays deformed."))
+				if (IejKit.Button(new Rect(S(12f) + third + S(8f), y, third, S(36f)), "Fix pose", IejGlyph.Reset, IejKit.Look.Ghost, enabled: true, "Rebuild the bones of a deformed character."))
 				{
 					jc.HardRepair();
 				}
-				if (IejKit.Button(new Rect(S(12f) + (third + S(8f)) * 2f, y, third, S(36f)), "Pause 10 s", IejGlyph.Pause, IejKit.Look.Ghost, enabled: true, "Stops the bone physics for 10 seconds, for posing."))
+				if (IejKit.Button(new Rect(S(12f) + (third + S(8f)) * 2f, y, third, S(36f)), "Pause 10 s", IejGlyph.Pause, IejKit.Look.Ghost, enabled: true, "Bone physics off for 10 s, for posing."))
 				{
 					JiggleDriver.SuspendFor(10f);
 				}
@@ -1135,13 +1370,13 @@ internal static class IejQuick
 
 	private static float _fps;
 
-	/// <summary>1.0.10: Performance mode and what this character costs now.</summary>
+	/// <summary>Performance mode and what this character costs now.</summary>
 	private static float PerformanceSection(float w, float y, SbChara chara)
 	{
 		IejKit.Caption(new Rect(S(16f), y, w - S(32f), S(16f)), "Performance");
 		y += S(22f);
 		int cur = SbMain.PerformanceMode;
-		int pick = LabeledSegments(w, y, IejGlyph.Gauge, "Speed", SbPerfTune.ModeNames, cur, "Quality: every part at its own rate, every frame - the full look.\nBalanced: about a third of the flesh's cost - fewer substeps, every 2nd frame unless the character is in a close-up.\nFast: about a tenth - one substep, every 3rd frame (every 2nd in a close-up); softer, choppier flesh, for scenes with several characters. Clothes always move with the flesh.");
+		int pick = LabeledSegments(w, y, IejGlyph.Gauge, "Speed", SbPerfTune.ModeNames, cur, "Quality: full look.\nBalanced: about 1/3 of the cost.\nFast: about 1/10, for crowded scenes.");
 		if (pick != cur && pick >= 0)
 		{
 			SbMain.PerformanceMode = pick;

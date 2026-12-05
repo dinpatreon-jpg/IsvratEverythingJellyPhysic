@@ -31,7 +31,7 @@ internal static class SbRenderSync
 
 	private static void AfterUpdate(SkinnedMeshRenderer ____bodySmr, SkinnedMeshRenderer ____proxySmr)
 	{
-		// 1.0.14: only for a body this plugin deforms (it has its original
+		// Only for a body this plugin deforms (it has its original
 		// captured); every other character's proxy is left alone.
 		if (!(____bodySmr == null) && !(____proxySmr == null) && SbSoft.GetOriginal(____bodySmr) != null)
 		{

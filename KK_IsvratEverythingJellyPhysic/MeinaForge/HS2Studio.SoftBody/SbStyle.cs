@@ -1,20 +1,18 @@
 namespace HS2Studio.SoftBody;
 
 /// <summary>
-/// 1.0.11: the physics style of breasts, butt and thighs (one per part and
+/// The physics style of breasts, butt and thighs (one per part and
 /// character, chosen on the part's page). Every style is the standard plus
 /// its own tissue character (SbRegions.Soft / Realistic on the mesh,
 /// JellyTissue.StyleProfile on bones) and one amplitude ratio (Amplitude),
-/// the same in both engines. 1.0.16 made the breast's styles anew: both used
-/// to brake the standard a little more and differ from it in strength only
-/// (the user: "the presets barely differ") - now they differ in how the
-/// breast moves.
+/// the same in both engines. The breast's styles differ in how the breast
+/// moves, not only in strength.
 ///  - Soft: soft, heavy - slow, wide swings that ring out long; the breast
 ///    changes its shape as it moves.
-///  - Standard (breast styles revision 4: revision 3's Realistic): heavy,
+///  - Standard: heavy,
 ///    cohesive flesh on a firm root that moves as one piece and keeps its
 ///    shape. Butt and thighs: the default.
-///  - Realistic (breast, revision 4): the strongest - heavy flesh that
+///  - Realistic: the strongest - heavy flesh that
 ///    answers a move at once and swings furthest, big swings unbraked; it
 ///    squeezes and stretches as it goes, a wave runs through it, it turns
 ///    hard at the ends and settles in one or two swings.
@@ -32,11 +30,10 @@ internal static class SbStyle
 
 	internal static readonly string[] Names = new string[4] { "Soft", "Standard", "Realistic", "Game" };
 
-	/// <summary>The breast styles' revision (1.0.16: 2 - made anew; 3 - Soft
-	/// tamed, Realistic close to it; 4 - the user: Standard is revision 3's
-	/// Realistic, Realistic the strong one). A breast saved under an older
-	/// revision takes its style's current settings on load - Standard and
-	/// Realistic; Soft only from before revision 3 (it is the same since) -
+	/// <summary>The breast styles' revision, saved with every breast. A
+	/// breast saved under an older revision takes its style's current
+	/// settings on load - Standard and Realistic always, Soft only below
+	/// revision 3 -
 	/// on the mesh (SbChara.ReadReloadGroup) and on bones (the controller).</summary>
 	internal const int BreastRevision = 4;
 
@@ -56,8 +53,7 @@ internal static class SbStyle
 		case Realistic:
 			return breast ? 1.6f : 0.75f;
 		default:
-			// Breast revision 4: the standard is revision 3's Realistic,
-			// 1.2x the old standard's motion.
+			// Breast: 1.2x the bare standard's motion.
 			return breast ? 1.2f : 1f;
 		}
 	}
@@ -69,12 +65,20 @@ internal static class SbStyle
 		return SbVolume.BreastDrive * Amplitude(s, breast: true);
 	}
 
-	/// <summary>The thigh's share of the lattice motion (1.0.4: x1.2), the
-	/// same in every style (1.0.15: the styles start from the standard). Its
-	/// skin ceiling grows with it.</summary>
-	internal const float ThighGain = 1.2f;
+	/// <summary>The thigh's share of the lattice motion (x1.56),
+	/// the same in every style (the styles start from the
+	/// standard). Its skin ceiling grows by ThighCeilGain only.</summary>
+	internal const float ThighGain = 1.56f;
 
-	/// <summary>Share of the butt's inward motion kept (1.0.9: 0.6).</summary>
+	/// <summary>The thigh's skin ceiling (SbLowerTissue.SkinLimitAt) x1.2.
+	/// Grown with the whole ThighGain, a hard shake carried the middle of
+	/// the thigh almost half its radius off and made the slope down to the
+	/// still knee 1.56x as steep: the thigh bent hard, went thin where it
+	/// moved furthest and broke at the knee. The extra strength shows in
+	/// ordinary motion; the hardest shake stops at this ceiling.</summary>
+	internal const float ThighCeilGain = 1.2f;
+
+	/// <summary>Share of the butt's inward motion kept.</summary>
 	internal static float ButtInward(int s)
 	{
 		switch (Clamp(s))

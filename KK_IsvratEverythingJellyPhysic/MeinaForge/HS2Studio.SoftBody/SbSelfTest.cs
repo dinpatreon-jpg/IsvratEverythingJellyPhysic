@@ -10,9 +10,13 @@ using UnityEngine;
 namespace HS2Studio.SoftBody;
 
 /// <summary>
-/// Self-test (IsvratJelly 1.12.1). Commands come in through the config entry
+/// Self-test. Commands come in through the config entry
 /// [Diagnostics] SelfTestCmd (any tool that sets plugin config can drive it,
-/// e.g. SceneBridge "plugcfg"). Several commands separated by ';':
+/// e.g. SceneBridge "plugcfg"), and only while "Debug mode (log)" is on. The
+/// entry is not shown in the settings window and is emptied after each
+/// command; dumpmesh and capture write into
+/// UserData\IsvratEverythingJellyPhysic\SelfTest only. Several commands
+/// separated by ';':
 ///   state                  - log every character's switches, level, gains, areas
 ///   report N               - measure N frames, then log what really moved
 ///   level L                - preset 0/1/2 on every character (quick panel path)
@@ -69,7 +73,7 @@ internal static class SbSelfTest
 
 		internal int Lattices;
 
-		/// <summary>Eyes and pupil (1.0.1): the largest pupil drive (0..1), drawn
+		/// <summary>Eyes and pupil: the largest pupil drive (0..1), drawn
 		/// eye offset (share of its ceiling), pupil size change and squash, and
 		/// how far the eye texture scale really moved from its base.</summary>
 		internal float EyeWob;
@@ -86,7 +90,7 @@ internal static class SbSelfTest
 
 		internal int EyeFrames;
 
-		/// <summary>Cost (1.0 optimisation): the mesh's live timing counters
+		/// <summary>Cost: the mesh's live timing counters
 		/// added up frame by frame (deltas of SbChara.Live*), the bone engine
 		/// total, and how many frames.</summary>
 		internal float[] PerfPrev;
@@ -130,24 +134,54 @@ internal static class SbSelfTest
 
 	internal const string Help = "Self-test commands (see SbSelfTest.cs): state; report 120; level 1; gain 0 0.5; zone 18 off; master on; everyone. Read the results in the BepInEx log ([IsvratJelly][selftest]).";
 
+	private static bool _clear;
+
 	internal static void Bind(ConfigEntry<string> entry)
 	{
 		Cfg = entry;
 		Cfg.SettingChanged += delegate
 		{
 			string value = Cfg.Value;
-			if (!string.IsNullOrEmpty(value))
+			if (string.IsNullOrEmpty(value))
 			{
-				string[] array = value.Split(';');
-				foreach (string text in array)
+				return;
+			}
+			// The entry is emptied again (Tick): a command is run once,
+			// never kept in the config.
+			_clear = true;
+			// Only while "Debug mode (log)" is on: with the log off a
+			// command does nothing.
+			if (!MfLog.On)
+			{
+				return;
+			}
+			string[] array = value.Split(';');
+			foreach (string text in array)
+			{
+				if (text.Trim().Length > 0)
 				{
-					if (text.Trim().Length > 0)
-					{
-						_queue.Enqueue(text.Trim());
-					}
+					_queue.Enqueue(text.Trim());
 				}
 			}
 		};
+	}
+
+	/// <summary>Where dumpmesh and capture write: this folder only; of
+	/// the command's path the file name alone is taken.</summary>
+	private static string OutFile(string name, string ext)
+	{
+		string dir = System.IO.Path.Combine(BepInEx.Paths.GameRootPath, "UserData\\IsvratEverythingJellyPhysic\\SelfTest");
+		System.IO.Directory.CreateDirectory(dir);
+		string file = System.IO.Path.GetFileName(name ?? "");
+		if (string.IsNullOrEmpty(file))
+		{
+			file = "selftest";
+		}
+		if (!file.EndsWith(ext, StringComparison.OrdinalIgnoreCase))
+		{
+			file += ext;
+		}
+		return System.IO.Path.Combine(dir, file);
 	}
 
 	private static void Log(string text)
@@ -159,6 +193,17 @@ internal static class SbSelfTest
 	{
 		try
 		{
+			if (_clear)
+			{
+				_clear = false;
+				Cfg.Value = "";
+			}
+			if (!MfLog.On)
+			{
+				_queue.Clear();
+				_sampleLeft = 0;
+				return;
+			}
 			if (_sampleLeft > 0)
 			{
 				Sample();
@@ -413,8 +458,9 @@ internal static class SbSelfTest
 						.Append(vb[i].z.ToString("F4", CultureInfo.InvariantCulture)).Append(',')
 						.Append(vp[i].ToString("F2", CultureInfo.InvariantCulture)).Append('\n');
 				}
-				System.IO.File.WriteAllText(array[2], sb.ToString());
-				Log("dumpmesh " + array[1] + ": " + vp.Length + " vertices -> " + array[2]);
+				string outFile = OutFile(array[2], ".csv");
+				System.IO.File.WriteAllText(outFile, sb.ToString());
+				Log("dumpmesh " + array[1] + ": " + vp.Length + " vertices -> " + outFile);
 			}
 			break;
 		}
@@ -460,10 +506,18 @@ internal static class SbSelfTest
 			Log("showswing " + (JiggleDriver.ShowSwings ? "on" : "off"));
 			break;
 		case "capture":
-			// capture PATH: the frame as it is shown on screen.
-			Application.CaptureScreenshot(cmd.Substring(cmd.IndexOf(' ') + 1).Trim());
-			Log("capture requested");
+		{
+			// capture NAME: the frame as it is shown on screen, as a PNG
+			// in the self-test folder.
+			string shot = OutFile((array.Length > 1) ? array[1] : null, ".png");
+#if KKS
+			ScreenCapture.CaptureScreenshot(shot);
+#else
+			Application.CaptureScreenshot(shot);
+#endif
+			Log("capture requested -> " + shot);
 			break;
+		}
 		default:
 			Log("unknown command");
 			break;

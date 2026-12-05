@@ -2,7 +2,9 @@
 
   <!--
     IsvratEverythingJellyPhysic: mesh SoftBody (window, tissue lattice)
-    + 27 bone zones, in one plugin, C# only (release 1.0: no native DLL).
+    + 27 bone zones, in one plugin, C# only (no native DLL).
+    One source for two games: Game=KK (Koikatsu, the default) or Game=KKS
+    (Koikatsu Sunshine). The few differences are under #if KKS.
     Guide: ..\ISVRATEVERYTHINGJELLYPHYSIC.md
     MeinaForge/  - window + mesh SoftBody sources (folder and namespace keep
                    their historic name; nothing user-visible uses it)
@@ -35,7 +37,24 @@
     <NoWarn>$(NoWarn);CS0649;CS0168;CS0219;CS0414;CS0169;CS0162;CS8981</NoWarn>
   </PropertyGroup>
 
-  <ItemGroup>
+  <!-- Koikatsu Sunshine: Unity 2019 on .NET 4.x. Built apart from the Koikatsu
+       DLL (bin\Release\KKS, obj\Release\KKS). -->
+  <PropertyGroup>
+    <Game Condition="'$(Game)' == ''">KK</Game>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Game)' == 'KKS'">
+    <TargetFramework>net46</TargetFramework>
+    <DefineConstants>$(DefineConstants);KKS</DefineConstants>
+    <OutputPath>bin\$(Configuration)\KKS\</OutputPath>
+    <IntermediateOutputPath>obj\$(Configuration)\KKS\</IntermediateOutputPath>
+    <AssemblyTitle>IsvratEverythingJellyPhysic - soft body physics for Koikatsu Sunshine Studio</AssemblyTitle>
+    <Description>BepInEx 5 plugin for Koikatsu Sunshine Studio: soft body physics for breasts, butt, thighs, calves, arms and 27 smaller body zones. Managed code only, no network access.</Description>
+    <!-- The installed .NET Framework 4.6 targeting pack, if there is one;
+         otherwise the SDK takes its reference assemblies package. -->
+    <AutomaticallyUseReferenceAssemblyPackages Condition="Exists('$(MSBuildProgramFiles32)\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.6\mscorlib.dll')">false</AutomaticallyUseReferenceAssemblyPackages>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(Game)' == 'KK'">
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net35" Version="1.0.3" PrivateAssets="all" />
   </ItemGroup>
 
@@ -53,6 +72,9 @@
         dotnet build -c Release -p:KoikatsuDir="D:\Games\Koikatsu"
     Default: the game folder two levels above this project
     (<game>\<any folder>\KK_IsvratEverythingJellyPhysic).
+    Koikatsu Sunshine: a Koikatsu Sunshine install with BepInEx 5, KKSAPI and
+    KKS_BepisPlugins, always named:
+        dotnet build -c Release -p:Game=KKS -p:KoikatsuDir="D:\Games\KoikatsuSunshine"
   -->
   <PropertyGroup>
     <KoikatsuDir Condition="'$(KoikatsuDir)' == ''">$(MSBuildThisFileDirectory)..\..\</KoikatsuDir>
@@ -62,11 +84,13 @@
   </PropertyGroup>
 
   <Target Name="CheckKoikatsuDir" BeforeTargets="ResolveAssemblyReferences">
-    <Error Condition="!Exists('$(KkDir)BepInEx\core\BepInEx.dll') Or !Exists('$(KkManaged)Assembly-CSharp.dll')"
+    <Error Condition="'$(Game)' == 'KK' And (!Exists('$(KkDir)BepInEx\core\BepInEx.dll') Or !Exists('$(KkManaged)Assembly-CSharp.dll') Or !Exists('$(KkDir)BepInEx\plugins\KKAPI.dll'))"
            Text="Koikatsu not found at '$(KkDir)'. Build with -p:KoikatsuDir=&quot;path to the game folder&quot; (it needs CharaStudio_Data\Managed, BepInEx\core, BepInEx\plugins\KKAPI.dll and BepInEx\plugins\KK_BepisPlugins\ExtensibleSaveFormat.dll)." />
+    <Error Condition="'$(Game)' == 'KKS' And (!Exists('$(KkDir)BepInEx\core\BepInEx.dll') Or !Exists('$(KkManaged)UnityEngine.CoreModule.dll') Or !Exists('$(KkDir)BepInEx\plugins\KKSAPI.dll'))"
+           Text="Koikatsu Sunshine not found at '$(KkDir)'. Build with -p:Game=KKS -p:KoikatsuDir=&quot;path to the Koikatsu Sunshine folder&quot; (it needs CharaStudio_Data\Managed, BepInEx\core, BepInEx\plugins\KKSAPI.dll and BepInEx\plugins\KKS_BepisPlugins\KKS_ExtensibleSaveFormat.dll)." />
   </Target>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(Game)' == 'KK'">
     <Reference Include="BepInEx"><HintPath>$(KkDir)BepInEx\core\BepInEx.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="0Harmony"><HintPath>$(KkDir)BepInEx\core\0Harmony.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine"><HintPath>$(KkManaged)UnityEngine.dll</HintPath><Private>false</Private></Reference>
@@ -75,6 +99,17 @@
     <Reference Include="Assembly-CSharp-firstpass"><HintPath>$(KkManaged)Assembly-CSharp-firstpass.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="KKAPI"><HintPath>$(KkDir)BepInEx\plugins\KKAPI.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="ExtensibleSaveFormat"><HintPath>$(KkDir)BepInEx\plugins\KK_BepisPlugins\ExtensibleSaveFormat.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <!-- Unity 2019 splits UnityEngine into modules: all of them. -->
+  <ItemGroup Condition="'$(Game)' == 'KKS'">
+    <Reference Include="BepInEx"><HintPath>$(KkDir)BepInEx\core\BepInEx.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="0Harmony"><HintPath>$(KkDir)BepInEx\core\0Harmony.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="$(KkManaged)UnityEngine*.dll"><Private>false</Private></Reference>
+    <Reference Include="Assembly-CSharp"><HintPath>$(KkManaged)Assembly-CSharp.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Assembly-CSharp-firstpass"><HintPath>$(KkManaged)Assembly-CSharp-firstpass.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="KKSAPI"><HintPath>$(KkDir)BepInEx\plugins\KKSAPI.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="KKS_ExtensibleSaveFormat"><HintPath>$(KkDir)BepInEx\plugins\KKS_BepisPlugins\KKS_ExtensibleSaveFormat.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 
 </Project>

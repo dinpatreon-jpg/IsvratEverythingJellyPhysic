@@ -329,7 +329,7 @@ bool DerivesFromUnity(INamedTypeSymbol t)
         if (b.ContainingNamespace?.ToDisplayString() == "UnityEngine" && (b.Name == "MonoBehaviour" || b.Name == "ScriptableObject" || b.Name == "Object")) return true;
     return false;
 }
-// Checked 1.0.2: every field initializer in this code is a pure computation (colours, shape points, presets) - none registers anything - so no initializer is a root.
+// Checked: every field initializer in this code is a pure computation (colours, shape points, presets) - none registers anything - so no initializer is a root.
 bool HasSideEffects(SyntaxNode init) => false;
 
 // Roots.

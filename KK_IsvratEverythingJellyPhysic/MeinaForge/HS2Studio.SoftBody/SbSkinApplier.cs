@@ -71,8 +71,8 @@ internal sealed class SbSkinApplier
 
 	internal bool WasActiveLastFrame = true;
 
-	/// <summary>1.0.7: the vertices last uploaded, the mesh they went to and
-	/// its write count then - an unchanged body (1.0.16: or garment) is not
+	/// <summary>The vertices last uploaded, the mesh they went to and
+	/// its write count then - an unchanged body or garment is not
 	/// uploaded again.</summary>
 	internal Vector3[] UploadedVerts;
 
@@ -80,7 +80,7 @@ internal sealed class SbSkinApplier
 
 	internal int UploadedWrites = -1;
 
-	/// <summary>1.0.16: a garment's last upload carried its normals too
+	/// <summary>A garment's last upload carried its normals too
 	/// (garment normals go up every other frame).</summary>
 	internal bool UploadedNormals;
 

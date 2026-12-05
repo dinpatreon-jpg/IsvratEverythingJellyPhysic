@@ -112,11 +112,11 @@ internal static class SbRegions
 		return Defaults[region]();
 	}
 
-	/// <summary>1.0.15: the tissue map of thighs, calves and arms nearly
+	/// <summary>The tissue map of thighs, calves and arms nearly
 	/// even - a little softer in the middle of the length, the same all
-	/// round. The old map (1.27 in the middle times 1.27 on one side of the
-	/// ring) put 1.6x the motion into one spot: on an up-down move the thigh
-	/// swelled into a small ball in its middle, on one side.</summary>
+	/// round. A map of 1.27 in the middle times 1.27 on one side of the ring
+	/// would put 1.6x the motion into one spot: on an up-down move the thigh
+	/// would swell into a small ball in its middle, on one side.</summary>
 	private static void EvenLimbMap(SbGroupSettings g)
 	{
 		g.LowerMapA0 = 1f;
@@ -129,7 +129,7 @@ internal static class SbRegions
 		g.LowerMapMiddle = 50f;
 	}
 
-	/// <summary>A limb part saved with the old map as it came (the window
+	/// <summary>A limb part saved with the uneven map as it came (the window
 	/// has no map sliders, so it was never tuned) gets the even one.</summary>
 	internal static bool UpgradeLimbMap(SbGroupSettings g)
 	{
@@ -146,7 +146,7 @@ internal static class SbRegions
 		return Math.Abs(a - b) < 0.002f;
 	}
 
-	/// <summary>A part in a physics style (SbStyle): 1.0.15 the standard,
+	/// <summary>A part in a physics style (SbStyle): the standard,
 	/// plus the style's own tissue character and amplitude.</summary>
 	internal static SbGroupSettings StylePreset(int region, int style)
 	{
@@ -175,12 +175,10 @@ internal static class SbRegions
 		return g;
 	}
 
-	/// <summary>Soft. The breast (1.0.16, revision 3): soft, heavy flesh on
+	/// <summary>Soft. The breast: soft, heavy flesh on
 	/// a loose root - its motion runs about 0.66x as fast, it follows the body
 	/// late, a swing rings out about 1.5x as long, and it changes its shape as
-	/// it moves (no shape keeping, more squeeze and sway). Revision 2 had it
-	/// about 250x softer than the standard with big swings barely braked: the
-	/// breast moved up to 12 cm and could fold into itself and stay there.
+	/// it moves (no shape keeping, more squeeze and sway).
 	/// Butt and thighs are soft and loose, waves run through them.</summary>
 	private static void Soft(SbGroupSettings g, int region)
 	{
@@ -211,12 +209,11 @@ internal static class SbRegions
 		}
 	}
 
-	/// <summary>Standard breast (revision 4 - the user: "use Realistic as
-	/// Standard"): revision 3's Realistic. The heavy, slow swing of Soft, a
-	/// little less of it, in cohesive flesh on a firmer root that moves as one
-	/// piece, follows the body a little closer, brakes big swings and keeps
-	/// its shape (half the flattening against the chest taken out). 1.2x the
-	/// old standard's motion (SbStyle.Amplitude).</summary>
+	/// <summary>Standard breast: the heavy, slow swing of Soft, a little less
+	/// of it, in cohesive flesh on a firmer root that moves as one piece,
+	/// follows the body a little closer, brakes big swings and keeps its shape
+	/// (half the flattening against the chest taken out). 1.2x the bare
+	/// standard's motion (SbStyle.Amplitude).</summary>
 	private static void StandardBreast(SbGroupSettings g)
 	{
 		g.JointPhysicsSoftness = Mathf.Clamp(g.JointPhysicsSoftness + 4f, 0f, 100f);
@@ -236,10 +233,9 @@ internal static class SbRegions
 		g.ShapeSway = 1f;
 	}
 
-	/// <summary>Realistic. The breast (revision 4 - the user: "make it
-	/// strong, powerful, really realistic, clearly apart from the other
-	/// two"): the strongest of the three, about 1.6x the old standard's
-	/// motion (Standard 1.2x, Soft 1.4x). Heavy flesh (the most mass) on a
+	/// <summary>Realistic. The breast: the strongest of the three, clearly
+	/// apart from the other two, about 1.6x the bare standard's motion
+	/// (Standard 1.2x, Soft 1.4x). Heavy flesh (the most mass) on a
 	/// firm root that answers a move at once (sharper response, about 1.3x
 	/// the standard's support rate) and swings furthest - big swings are not
 	/// braked. It does not keep its shape: it squeezes on the way up and
@@ -279,12 +275,8 @@ internal static class SbRegions
 	}
 
 	/// <summary>
-	/// A mesh part at one of the built-in levels. 1.14 moved every level up one
-	/// step at the user's request ("more jiggle"):
-	///   0 Little = SoftBody's own standard (the old Some), +20 %,
-	///   1 Some   = the old Many,
-	///   2 Many   = a new step above it - the standard since 1.0.7
-	///              (StandardLevel; the window has no presets any more).
+	/// A mesh part at one of the built-in levels (0 Little, 1 Some, 2 Many;
+	/// Many is the standard - StandardLevel - and the window has no presets).
 	/// Forward/back is the direction bodies move in most (steps, thrusts) and
 	/// the one the lattice over-throws: from the side a strong thigh swung and
 	/// faceted. So the strong levels add motion but keep forward/back much
@@ -295,36 +287,30 @@ internal static class SbRegions
 	internal static SbGroupSettings Level(int region, int level)
 	{
 		SbGroupSettings g = Create(region);
-		// 1.0.3: Some +20 %, Many +50 % on the mesh too. The mesh's motion does
+		// Some +20 %, Many +50 % on the mesh too. The mesh's motion does
 		// not grow in step with its amount: the lattice's about as amount^0.65
 		// (2x amount gave 1.4-1.7x on a run), the breast volume about as
 		// amount^1.25 (x0.75 gave -30 %) - so the amounts get the powers that
 		// give those shares of motion.
 		float latticeAmount = LevelAmountFactor(1, level);
 		float volumeAmount = LevelAmountFactor(0, level);
-		// 1.15.3: the levels moved down one step - Little is the former Some,
-		// Some the former Many, Many the same settings with 30 % more motion.
-		// 1.15.5: x2.5 - the mesh's motion grows slower than its amount (x1.3
-		// gave +12..17 %), and Many should be about 1.5x Some.
-		// 1.0.7: not for the breast - its Many was ~3x Some, far past what the
-		// user accepted (0.81 drive "flew around"); now that Many is the
-		// standard, the breast's Many is its Some +25 % (LevelAmountFactor).
+		// Little runs on the middle settings, Some and Many on the strong
+		// ones; Many adds x2.5 amount - the mesh's motion grows slower than
+		// its amount (x1.3 gives +12..17 %), and Many should be about 1.5x
+		// Some. Not for the breast: its Many would be ~3x Some, far too much;
+		// the breast's Many is its Some +25 % (LevelAmountFactor).
 		float more = (level >= 2 && region != 0) ? 2.5f : 1f;
 		level = (level <= 0) ? 1 : 2;
 		bool some = level == 1;
 		bool most = level >= 2;
-		// Every level, Little included, moves 20 % more than the step it
-		// came from (user request after the shift: "everything +20 %").
+		// Every level, Little included, moves 20 % more (boost).
 		const float boost = 1.2f;
 		if (region == 0)
 		{
-			// Breasts: the user found them too strong after the +20 % - 30 % less,
-			// then another 20 % less. The motion grows slower than the amount
-			// (-30 % amount gave -22 % on a run), so x0.75 for the -20 %.
-			// 1.14.7: still "jiggles far too much" - another 30 % less, and Some /
-			// Many add half the bounce, rebound and softness they used to, so it
-			// settles sooner instead of bouncing on.
-			// 1.15.3: another 30 % less.
+			// Breasts: much less than the other parts (x0.7 x0.75 x0.7 x0.7).
+			// The motion grows slower than the amount (-30 % amount gives -22 %
+			// on a run). Some / Many add only a little bounce, rebound and
+			// softness, so the breast settles sooner instead of bouncing on.
 			g.MotionAmount = Mathf.Clamp(g.MotionAmount * boost * 0.7f * 0.75f * 0.7f * 0.7f * more * (most ? 1.6f : (some ? 1.3f : 1f)) * volumeAmount, 0f, 6f);
 			if (level > 0)
 			{
@@ -332,8 +318,8 @@ internal static class SbRegions
 				g.JointPhysicsSoftness = Mathf.Clamp(g.JointPhysicsSoftness + (most ? 8f : 5f), 0f, 100f);
 				g.ReboundAmount = Mathf.Clamp(g.ReboundAmount * (most ? 1.17f : 1.1f), 0f, 2f);
 			}
-			// 1.15: heavier - slower, more mass, fewer bounces ("weightier, with
-			// momentum, less jelly").
+			// Heavier - slower, more mass, fewer bounces (weightier, with
+			// momentum, less jelly).
 			g.QuicknessOffset = Mathf.Clamp(g.QuicknessOffset - 0.3f, -1f, 1f);
 			g.MassOffset = Mathf.Clamp(g.MassOffset + 0.5f, -2f, 6f);
 			g.Bounce = Mathf.Clamp01(g.Bounce - 0.1f);
@@ -350,11 +336,14 @@ internal static class SbRegions
 		}
 		if (region == 2)
 		{
-			// Thighs: forward/back a little weaker than before even after the
-			// +20 % (stiffness x1.32: DirectionRange 2, 25 points = x2), and
-			// sideways softer (x0.8) - the user wanted more side-to-side.
-			g.TissueForward = Mathf.Clamp(g.TissueForward - 10f, 0f, 100f);
-			g.TissueLateral = Mathf.Clamp(g.TissueLateral + 8f, 0f, 100f);
+			// Thighs: forward/back 1.5x as stiff as neutral, sideways a little
+			// softer (DirectionRange 2: 25 points = x2). The less forward/back
+			// and more sideways motion comes from the push
+			// (SbLowerTissue.ThighPushForward / ThighPushLateral): a forward
+			// stiffness three times the sideways one made the thigh move in
+			// edges.
+			g.TissueForward = ThighForward;
+			g.TissueLateral = ThighLateral;
 		}
 		if (region >= 2)
 		{
@@ -362,13 +351,12 @@ internal static class SbRegions
 		}
 		if (region == 2 || region == 3)
 		{
-			// 1.15, thighs and calves: they showed triangles all the time and
-			// snapped back faster than any other part (free swing 4.4 Hz against
-			// 2.2-2.7 for the torso). The coupling between neighbouring lattice
-			// nodes was far softer than the butt's (70 against 45) - that is
-			// what lets nodes part ways into triangles - so it is firmer now;
-			// the layers are slower and heavier; a bit less motion. Measured on
-			// a run: worst faceting 1.33 -> ~0.7 mm, RMS 0.12 -> 0.09 mm.
+			// Thighs and calves: a soft coupling between neighbouring lattice
+			// nodes lets them part ways into triangles, and the legs would snap
+			// back faster than any other part (free swing 4.4 Hz against 2.2-2.7
+			// for the torso). So the coupling is firmer, the layers are slower
+			// and heavier, and the motion a bit less (worst faceting on a run
+			// about 0.7 mm, RMS 0.09 mm).
 			g.TissueSoftness = Mathf.Clamp(g.TissueSoftness - 25f, 0f, 100f);
 			g.TissueSpeed = Mathf.Clamp(g.TissueSpeed - 0.6f, -1f, 1f);
 			g.TissueFollow = Mathf.Clamp(g.TissueFollow - 20f, 0f, 100f);
@@ -378,30 +366,48 @@ internal static class SbRegions
 		}
 		if ((region == 2 || region == 3) && more > 1f)
 		{
-			// 1.15.6, Many: the bigger swing brought the triangles back (worst
-			// 0.67 -> 1.23 mm). Firmer coupling between the lattice nodes (-25
-			// halved them before), a little more smoothing, and some amount back
-			// for what the firmer coupling takes.
+			// Many: the bigger swing would bring triangles back. Firmer coupling
+			// between the lattice nodes, a little more smoothing, and some amount
+			// back for what the firmer coupling takes.
 			g.TissueSoftness = Mathf.Clamp(g.TissueSoftness - 15f, 0f, 100f);
 			g.TissueSmooth = Mathf.Clamp(g.TissueSmooth + 5f, 0f, 100f);
 			g.TissueAmount = Mathf.Clamp(g.TissueAmount * 1.2f, 0f, 5f);
 		}
 		if (region == 1)
 		{
-			// 1.15, butt: lighter on its feet than the legs.
+			// Butt: lighter on its feet than the legs.
 			g.TissueSpeed = Mathf.Clamp(g.TissueSpeed + 0.25f, -1f, 1f);
 		}
 		return g;
 	}
 
-	/// <summary>1.0.3: the factor on a mesh level's amount for Some (+20 %
+	/// <summary>The factor on a mesh level's amount for Some (+20 %
 	/// motion) and Many (+50 %): the lattice moves about as amount^0.65; the
-	/// breast volume's amount is a linear gain on its motion (1.0.4 - 1.0.3
-	/// used ^0.8 there, which gave only +16 % / +38 %).</summary>
+	/// breast volume's amount is a linear gain on its motion.</summary>
 	internal static float LevelAmountFactor(int region, int level)
 	{
 		float strength = LevelStrengthOf(level);
 		return (region == 0) ? strength : (float)Math.Pow(strength, 1.0 / 0.65);
+	}
+
+	/// <summary>The thigh's forward/back and sideways firmness (the
+	/// lattice's direction sliders).</summary>
+	internal const float ThighForward = 35f;
+
+	internal const float ThighLateral = 60f;
+
+	/// <summary>A thigh saved with forward/back at 10 and sideways at 58 -
+	/// forward three times stiffer than sideways, which moves in edges -
+	/// takes the current pair. Other values were set by hand and stay.</summary>
+	internal static bool UpgradeThighDirections(SbGroupSettings g)
+	{
+		if (g == null || Math.Abs(g.TissueForward - 10f) > 0.5f || Math.Abs(g.TissueLateral - 58f) > 0.5f)
+		{
+			return false;
+		}
+		g.TissueForward = ThighForward;
+		g.TissueLateral = ThighLateral;
+		return true;
 	}
 
 	internal static float LevelStrengthOf(int level)
@@ -409,16 +415,14 @@ internal static class SbRegions
 		return (level >= 2) ? 1.5f : ((level == 1) ? 1.2f : 1f);
 	}
 
-	/// <summary>1.0.7: the standard of every mesh part is Many (the presets
-	/// are gone).</summary>
+	/// <summary>The standard of every mesh part is Many.</summary>
 	internal const int StandardLevel = 2;
 
 	/// <summary>What a character without saved settings starts with: the
 	/// standard.</summary>
 	internal static SbGroupSettings CreateStandard(int region)
 	{
-		// Breast revision 4: the breast's standard is its Standard style
-		// (revision 3's Realistic), not the bare level.
+		// The breast's standard is its Standard style, not the bare level.
 		return (region == 0) ? StylePreset(0, SbStyle.Standard) : Level(region, StandardLevel);
 	}
 

@@ -12,15 +12,14 @@ internal static class SbContactMask
 	internal static int Own(SbContactPart part, int side)
 	{
 		int num = 0;
-		// Nothing presses anything while Contact is off (1.0.6: the breast
-		// took contact even then).
+		// Nothing presses anything while Contact is off, the breast included.
 		if (!SbMain.MeshContact)
 		{
 			return 0;
 		}
 		// Own breasts: pressed by the character's own hands and thighs, only
-		// with "Own hands press" on. Never by its own arms (1.0.5): their
-		// capsules are thicker than the drawn arm, so a swinging breast hit
+		// with "Own hands press" on. Never by its own arms: their
+		// capsules are thicker than the drawn arm, so a swinging breast would hit
 		// an invisible wall by the armpit.
 		if (SbMain.MeshContactSelf && (part == SbContactPart.Hand || part == SbContactPart.Thigh))
 		{

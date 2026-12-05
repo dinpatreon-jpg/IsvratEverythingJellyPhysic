@@ -424,7 +424,7 @@ internal static class SbGame
 		return true;
 	}
 
-	/// <summary>MeinaJelly: skin bones of a limb segment (1 calf, 2 upper arm,
+	/// <summary>Skin bones of a limb segment (1 calf, 2 upper arm,
 	/// 3 forearm). Arms are taken per side.</summary>
 	internal static bool IsSegmentBone(int segment, string name, string side)
 	{
@@ -485,13 +485,10 @@ internal static class SbGame
 		};
 	}
 
-	/// <summary>1.0.16: a garment's bones on one arm part (segment 2 upper
-	/// arm, 3 forearm) of one side - what makes a garment a sleeve. Before,
-	/// the arm parts looked for the butt's and thighs' garment bones
-	/// (IsLowerClothBone): a sleeve has none of them, so it got no arm region
-	/// unless the jacket also reached the waist, and even then only the
-	/// waist's points were bound - the sleeve itself never followed the
-	/// upper arm's flesh.</summary>
+	/// <summary>A garment's bones on one arm part (segment 2 upper arm,
+	/// 3 forearm) of one side - what makes a garment a sleeve, so the sleeve
+	/// follows the arm's flesh. A sleeve has none of the butt's and thighs'
+	/// garment bones (IsLowerClothBone), so the arm parts look for these.</summary>
 	internal static bool IsArmClothBone(string name, bool left, int segment)
 	{
 		if (string.IsNullOrEmpty(name) || !name.EndsWith(left ? "_L" : "_R", StringComparison.Ordinal))

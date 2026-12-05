@@ -25,26 +25,26 @@ internal sealed class SbGroupSettings
 
 	internal float Sway = 1f;
 
-	/// <summary>1.0.11: the part's physics style (SbStyle; 1 = Standard).</summary>
+	/// <summary>The part's physics style (SbStyle; 1 = Standard).</summary>
 	internal int Style = SbStyle.Standard;
 
-	/// <summary>1.0.11, mesh breast: how much of the backward squash toward the
+	/// <summary>Mesh breast: how much of the backward squash toward the
 	/// chest is taken out of the drawn breast (0 = none, 1 = most) - it keeps
 	/// its shape instead of going flat.</summary>
 	internal float KeepShape;
 
-	/// <summary>1.0.11, mesh breast: how hard the body's front-back motion
+	/// <summary>Mesh breast: how hard the body's front-back motion
 	/// squeezes it into the chest (1 = fully), and how much of the sideways
 	/// push it takes (1 = fully).</summary>
 	internal float ShapeSquash = 1f;
 
 	internal float ShapeSway = 1f;
 
-	/// <summary>1.0.11, lattice: share of the inward motion kept (the skin
+	/// <summary>Lattice: share of the inward motion kept (the skin
 	/// pressed into the body); below 0 = the style's own.</summary>
 	internal float Inward = -1f;
 
-	/// <summary>1.0.11, lattice: how far the skin may move, x the part's own
+	/// <summary>Lattice: how far the skin may move, x the part's own
 	/// ceiling.</summary>
 	internal float Reach = 1f;
 

@@ -153,10 +153,10 @@ internal static class SbWorkers
 			{
 				if (flag)
 				{
-					SbMain.Log.LogInfo("[SoftBody] R16-1 hang recovery: all old workers joined successfully(budget=" + 300 + "ms). **Recovering in parallel**");
+					SbMain.Log.LogInfo("[SoftBody] hang recovery: all old workers joined successfully(budget=" + 300 + "ms). **Recovering in parallel**");
 					return;
 				}
-				SbMain.Log.LogInfo("[SoftBody] R16-1 hang recovery: old workers that failed to Join: " + notJoined + "(budget=" + 300 + "ms). Surviving old workers share SbSkin's static job state (_jobApplier/_jobChunkCount/_jobRelax* etc.) with the new generation, so **parallel is not resumed**. Recovering by downgrading to the single-thread path (Available=false / old threads are left as IsBackground). On the next 'global OFF->ON'/'cfg WorkerThreads change'/'character rebuild', parallel resumes if all old threads have exited");
+				SbMain.Log.LogInfo("[SoftBody] hang recovery: old workers that failed to Join: " + notJoined + "(budget=" + 300 + "ms). Surviving old workers share SbSkin's static job state (_jobApplier/_jobChunkCount/_jobRelax* etc.) with the new generation, so **parallel is not resumed**. Recovering by downgrading to the single-thread path (Available=false / old threads are left as IsBackground). On the next 'global OFF->ON'/'cfg WorkerThreads change'/'character rebuild', parallel resumes if all old threads have exited");
 				return;
 			}
 			catch
@@ -170,7 +170,7 @@ internal static class SbWorkers
 			_abandoned = null;
 			try
 			{
-				SbMain.Log.LogInfo("[SoftBody] R16-1 all abandoned old workers have exited, so parallel resumes");
+				SbMain.Log.LogInfo("[SoftBody] all abandoned old workers have exited, so parallel resumes");
 				return;
 			}
 			catch
@@ -180,7 +180,7 @@ internal static class SbWorkers
 		}
 		try
 		{
-			SbMain.Log.LogInfo("[SoftBody] R16-1 abandoned old workers are still alive, so the single-thread downgrade continues");
+			SbMain.Log.LogInfo("[SoftBody] abandoned old workers are still alive, so the single-thread downgrade continues");
 		}
 		catch
 		{
@@ -465,7 +465,7 @@ internal static class SbWorkers
 						_hangWarnedThisEpisode = true;
 						try
 						{
-							SbMain.Log.LogInfo("[SoftBody] R15-6 waiting for worker completion exceeded " + 2 + "s (unfinished workers=" + LegacyVolatile.Read(ref cur.Outstanding) + ", generation=" + cur.Generation + " / workers=" + ((cur.Threads != null) ? cur.Threads.Length : 0) + "). If still not finished after another " + 8 + "s, it is judged a hang and the whole plugin is emergency-stopped");
+							SbMain.Log.LogInfo("[SoftBody] waiting for worker completion exceeded " + 2 + "s (unfinished workers=" + LegacyVolatile.Read(ref cur.Outstanding) + ", generation=" + cur.Generation + " / workers=" + ((cur.Threads != null) ? cur.Threads.Length : 0) + "). If still not finished after another " + 8 + "s, it is judged a hang and the whole plugin is emergency-stopped");
 						}
 						catch
 						{
@@ -476,7 +476,7 @@ internal static class SbWorkers
 				{
 					_hangDetected = true;
 					hang = true;
-					error = new TimeoutException("SoftBody worker completion wait timed out after " + 10 + "s (unfinished workers=" + LegacyVolatile.Read(ref cur.Outstanding) + " / generation=" + cur.Generation + "). The main thread must not write the same arrays the running workers use, so instead of degrading to single-thread, the whole plugin is emergency-stopped. R15-1: recover via any of 'turn the whole plugin OFF->ON'/'change cfg Physics/WorkerThreads'/'rebuild the character' (with WorkerThreads=0 it runs on the single-thread path from then on)");
+					error = new TimeoutException("SoftBody worker completion wait timed out after " + 10 + "s (unfinished workers=" + LegacyVolatile.Read(ref cur.Outstanding) + " / generation=" + cur.Generation + "). The main thread must not write the same arrays the running workers use, so instead of degrading to single-thread, the whole plugin is emergency-stopped. Recover via any of 'turn the whole plugin OFF->ON'/'change cfg Physics/WorkerThreads'/'rebuild the character' (with WorkerThreads=0 it runs on the single-thread path from then on)");
 					return false;
 				}
 			}

@@ -17,7 +17,7 @@ internal static class MfIcon
 
 	private static Texture2D Drop(int size, bool tile)
 	{
-		Texture2D texture2D = new Texture2D(size, size, TextureFormat.RGBA32, mipmap: false)
+		Texture2D texture2D = new Texture2D(size, size, TextureFormat.RGBA32, false)
 		{
 			filterMode = FilterMode.Bilinear,
 			wrapMode = TextureWrapMode.Clamp,

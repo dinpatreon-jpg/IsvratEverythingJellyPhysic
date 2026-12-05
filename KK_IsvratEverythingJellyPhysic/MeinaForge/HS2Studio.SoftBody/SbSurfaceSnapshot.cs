@@ -16,7 +16,7 @@ internal sealed class SbSurfaceSnapshot
 
 	private static readonly float[] NoShares = new float[16];
 
-	/// <summary>Own body on own breasts: only with "Own hands press" (1.0.6).</summary>
+	/// <summary>Own body on own breasts: only with "Own hands press".</summary>
 	internal static float[] BreastOwn => SbMain.MeshContactSelf ? BreastOwnShares : NoShares;
 
 	internal static readonly float[] BreastOther = Shares(own: false);

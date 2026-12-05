@@ -60,7 +60,7 @@ internal static class SbSoft
 			return true;
 		}
 		int generation = (flag ? (value2.Generation + 1) : 0);
-		string text = ((!flag) ? "first capture" : (flag3 ? "R4-3 sharedMesh instance is a different one (a third party replaced it)" : "vertex count change/generation change"));
+		string text = ((!flag) ? "first capture" : (flag3 ? "sharedMesh instance is a different one (a third party replaced it)" : "vertex count change/generation change"));
 		Vector3[] normals = sharedMesh.normals;
 		bool flag4 = normals != null && normals.Length == vertices.Length;
 		Vector4[] tangents = sharedMesh.tangents;
@@ -112,7 +112,7 @@ internal static class SbSoft
 		orCreateOwnership.AdoptedForeignMesh = null;
 		ForgetRefined(orCreateOwnership);
 		LastCaptureSource = "re-captured from mesh (generation=" + orig.Generation + " reason=" + text + ")";
-		SbMain.LogDetail("[SoftBody] " + smr.name + " original mesh data captured (vertices=" + orig.Vertices.Length + " bones=" + orig.Bones.Length + " generation=" + orig.Generation + ") R3-2.4 orig capture source=" + LastCaptureSource);
+		SbMain.LogDetail("[SoftBody] " + smr.name + " original mesh data captured (vertices=" + orig.Vertices.Length + " bones=" + orig.Bones.Length + " generation=" + orig.Generation + ") orig capture source=" + LastCaptureSource);
 		SbMain.LogDetail("[SoftBody] " + smr.name + " transform.lossyScale=" + smr.transform.lossyScale.ToString("F4") + " transform.rotation.eulerAngles=" + smr.transform.rotation.eulerAngles.ToString("F2"));
 		return true;
 	}
@@ -272,18 +272,25 @@ internal static class SbSoft
 			orCreateOwnership.ForeignCountInWindow++;
 			if (orCreateOwnership.ForeignCountInWindow > 3)
 			{
+				// Written in place only if no other renderer draws it.
+				if (DrawnByOthers(smr, orCreateOwnership, smr.sharedMesh, unscaledTime))
+				{
+					Yield(smr, orCreateOwnership, unscaledTime, "a third party keeps swapping in a mesh another renderer draws too (" + smr.sharedMesh.name + ")");
+					LastTopologyChangeReason = "(left alone: the mesh is drawn by others)";
+					return false;
+				}
 				orCreateOwnership.ForceInPlace = true;
 				orCreateOwnership.AdoptedForeignMesh = smr.sharedMesh;
 				if (unscaledTime - orCreateOwnership.LastForeignSuppressLogTime > 10f)
 				{
 					orCreateOwnership.LastForeignSuppressLogTime = unscaledTime;
-					SbMain.Log.LogInfo("[SoftBody] " + smr.name + " sharedMesh instance swap detections, window=" + 10f.ToString("F0") + "s, count>" + 3 + "x exceeded (count=" + orCreateOwnership.ForeignCountInWindow + "). Stopped rebuilding, switching to ForceInPlace (keep the current build + write directly to the current mesh)(R5-3. R5-10 known limitation: when MeshDeformer etc. fully writes the same mesh every frame,the conflict is not solved in 1a = each overwrites the other's deformation)");
+					SbMain.Log.LogInfo("[SoftBody] " + smr.name + " sharedMesh instance swap detections, window=" + 10f.ToString("F0") + "s, count>" + 3 + "x exceeded (count=" + orCreateOwnership.ForeignCountInWindow + "). Stopped rebuilding, switching to ForceInPlace (keep the current build + write directly to the current mesh)(known limitation: when MeshDeformer etc. fully writes the same mesh every frame,the conflict is not solved in 1a = each overwrites the other's deformation)");
 				}
 				LastTopologyChangeReason = "(no generation change due to the rate limit)";
 				return false;
 			}
 		}
-		string text = (LastTopologyChangeReason = (flag ? ("vertex count change (old " + num + " -> new " + vertexCount + ")") : ("R4-3 sharedMesh instance swapped (a third party assigned another mesh. Vertex count unchanged at " + vertexCount + ")|R5-10 known limitation: per-frame full-write conflicts with MeshDeformer etc. on the same mesh are not handled in 1a")));
+		string text = (LastTopologyChangeReason = (flag ? ("vertex count change (old " + num + " -> new " + vertexCount + ")") : ("sharedMesh instance swapped (a third party assigned another mesh. Vertex count unchanged at " + vertexCount + ")|known limitation: per-frame full-write conflicts with MeshDeformer etc. on the same mesh are not handled")));
 		if (!flag)
 		{
 			ScrubOwnDeformation(smr, value);
@@ -305,15 +312,15 @@ internal static class SbSoft
 	private static Mesh ResolveWritableMesh(SkinnedMeshRenderer smr, SbOriginalMeshData orig)
 	{
 		Mesh sharedMesh = smr.sharedMesh;
-		if (!_ownership.TryGetValue(smr, out var value) || value == null)
+		SbMeshOwnership value = GetOrCreateOwnership(smr);
+		float now = Time.unscaledTime;
+		if (value.YieldUntil > now)
 		{
-			value = new SbMeshOwnership();
-			_ownership[smr] = value;
+			return null;
 		}
-		if (value.ForceInPlace)
-		{
-			return sharedMesh;
-		}
+		// The shared asset itself is never written: every character with
+		// the same body may draw it. Only our own copy, or a mesh no other
+		// renderer draws, is written.
 		if (sharedMesh == orig.SharedOriginalRef)
 		{
 			if (value.OwnCopy == null)
@@ -326,16 +333,87 @@ internal static class SbSoft
 				smr.sharedMesh = value.OwnCopy;
 				return value.OwnCopy;
 			}
-			value.ForceInPlace = true;
-			ReleaseOwnCopy(smr, value, "switched to in-place only");
-			SbMain.Log.LogInfo("[SoftBody] " + smr.name + " detected that a third party reverted the swap to our working copy. Switching to in-place only from now on (avoids back-and-forth hitches)");
-			return sharedMesh;
+			if (value.RevertWindowStart < 0f || now - value.RevertWindowStart > 10f)
+			{
+				value.RevertWindowStart = now;
+				value.RevertCount = 0;
+			}
+			value.RevertCount++;
+			if (value.RevertCount > 3)
+			{
+				Yield(smr, value, now, "a third party keeps putting the shared mesh back");
+				return null;
+			}
+			smr.sharedMesh = value.OwnCopy;
+			MfNodesFollow.MeshSwapped(smr);
+			SbRenderSync.SyncForBody(smr);
+			SbMain.LogDetail("[SoftBody] " + smr.name + " a third party put the shared mesh back: our working copy is on again (the shared mesh is not written)");
+			// A refined copy has more vertices than this write: it is
+			// written from the next update on.
+			if (value.OwnCopy.vertexCount != orig.Vertices.Length)
+			{
+				return null;
+			}
+			return value.OwnCopy;
 		}
-		if (sharedMesh == value.OwnCopy || sharedMesh == value.AdoptedForeignMesh)
+		if (value.OwnCopy != null && sharedMesh == value.OwnCopy)
 		{
 			return sharedMesh;
 		}
+		if (value.ForceInPlace || (value.AdoptedForeignMesh != null && sharedMesh == value.AdoptedForeignMesh))
+		{
+			if (DrawnByOthers(smr, value, sharedMesh, now))
+			{
+				Yield(smr, value, now, "its mesh (" + sharedMesh.name + ") is drawn by another renderer too");
+				return null;
+			}
+			return sharedMesh;
+		}
 		return null;
+	}
+
+	/// <summary>Whether a renderer other than this one draws the mesh
+	/// (cached a few seconds - it walks every renderer).</summary>
+	private static bool DrawnByOthers(SkinnedMeshRenderer smr, SbMeshOwnership own, Mesh mesh, float now)
+	{
+		if (mesh == null)
+		{
+			return false;
+		}
+		if (own.OthersCheckedMesh == mesh && now - own.OthersCheckedTime < 5f)
+		{
+			return own.OthersDrawIt;
+		}
+		bool drawn = false;
+		SkinnedMeshRenderer[] all = Resources.FindObjectsOfTypeAll<SkinnedMeshRenderer>();
+		for (int i = 0; i < all.Length; i++)
+		{
+			SkinnedMeshRenderer r = all[i];
+			if (r != null && r != smr && r.sharedMesh == mesh)
+			{
+				drawn = true;
+				break;
+			}
+		}
+		own.OthersCheckedMesh = mesh;
+		own.OthersCheckedTime = now;
+		own.OthersDrawIt = drawn;
+		return drawn;
+	}
+
+	/// <summary>Leave the renderer alone for a while: nothing is written
+	/// into it meanwhile, then it is tried again.</summary>
+	private static void Yield(SkinnedMeshRenderer smr, SbMeshOwnership own, float now, string why)
+	{
+		own.YieldUntil = now + 30f;
+		own.RevertWindowStart = -1f;
+		own.RevertCount = 0;
+		own.OthersCheckedTime = -999f;
+		if (now - own.LastYieldLogTime > 30f)
+		{
+			own.LastYieldLogTime = now;
+			SbMain.Log.LogInfo("[SoftBody] " + smr.name + " left alone for 30 s: " + why + " (a mesh other characters may draw is never written)");
+		}
 	}
 
 	private static void ScrubOwnDeformation(SkinnedMeshRenderer smr, SbOriginalMeshData orig)
@@ -970,6 +1048,9 @@ internal static class SbSoft
 		}
 		bool flag = value2?.ForceInPlace ?? false;
 		bool flag2 = value2 != null && value2.OwnCopy != null && sharedMesh == value2.OwnCopy;
+		// Written back in place only into a mesh we may write: never the
+		// shared asset, never a mesh another renderer draws.
+		bool inPlaceOk = flag && sharedMesh != null && sharedMesh != value.SharedOriginalRef && !DrawnByOthers(smr, value2, sharedMesh, Time.unscaledTime);
 		if (sharedMesh != null && value2 != null && value2.RefinedN0 > 0 && sharedMesh == value2.AdoptedForeignMesh)
 		{
 			if (!Destroying)
@@ -985,7 +1066,7 @@ internal static class SbSoft
 				ScrubOwnDeformation(smr, value);
 			}
 		}
-		else if (sharedMesh != null && (flag || (flag2 && !Destroying)))
+		else if (sharedMesh != null && (inPlaceOk || (flag2 && !Destroying)))
 		{
 			if (value.Vertices.Length == sharedMesh.vertexCount)
 			{

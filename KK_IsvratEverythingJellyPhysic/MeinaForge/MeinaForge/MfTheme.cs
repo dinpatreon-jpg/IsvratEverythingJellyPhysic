@@ -5,7 +5,7 @@ using UnityEngine;
 namespace MeinaForge;
 
 /// <summary>
-/// The drawing layer under the window (rebuilt in 1.0.2): UI scale, labels,
+/// The drawing layer under the window: UI scale, labels,
 /// anti-aliased rounded rectangles / rings / shadows / circles (9-slice
 /// textures made once per radius), hover with a clip rect for scroll views,
 /// a scroll bar and the tooltip. Colours, widgets and pictograms of the
@@ -177,7 +177,7 @@ internal static class MfTheme
 
 	private static GUIStyle Sliced(int size, int border, Func<int, int, byte> alpha, bool white)
 	{
-		Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, mipmap: false)
+		Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
 		{
 			hideFlags = HideFlags.HideAndDontSave,
 			wrapMode = TextureWrapMode.Clamp,

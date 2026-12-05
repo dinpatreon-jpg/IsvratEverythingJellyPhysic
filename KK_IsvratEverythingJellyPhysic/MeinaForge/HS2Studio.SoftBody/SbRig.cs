@@ -244,11 +244,11 @@ internal static class SbRig
 		if (!_reinitResolveLogged)
 		{
 			_reinitResolveLogged = true;
-			SbMain.Log.LogInfo("[SoftBody] R6-6/R7-10 DynamicBone reinit sequence (details on the first run only): ran=" + ((stringBuilder.Length > 0) ? stringBuilder.ToString() : "(none could be resolved)") + " all succeeded=" + (flag3 ? "yes" : "no") + ((stringBuilder2.Length > 0) ? (" / exception=" + stringBuilder2) : "") + (flag2 ? " / ResetPosition threw => fell through to InitLocalPosition/InitTransforms" : "") + " | reference: vanilla is Awake=InitNodeParticle->SetupParticles->InitLocalPosition->InitTransforms, OnEnable=ResetParticlesPosition");
+			SbMain.Log.LogInfo("[SoftBody] DynamicBone reinit sequence (details on the first run only): ran=" + ((stringBuilder.Length > 0) ? stringBuilder.ToString() : "(none could be resolved)") + " all succeeded=" + (flag3 ? "yes" : "no") + ((stringBuilder2.Length > 0) ? (" / exception=" + stringBuilder2) : "") + (flag2 ? " / ResetPosition threw => fell through to InitLocalPosition/InitTransforms" : "") + " | reference: vanilla is Awake=InitNodeParticle->SetupParticles->InitLocalPosition->InitTransforms, OnEnable=ResetParticlesPosition");
 		}
 		else if (!flag3)
 		{
-			SbMain.Log.LogInfo("[SoftBody] R7-10 DynamicBone reinit did not fully succeed: ran=" + ((stringBuilder.Length > 0) ? stringBuilder.ToString() : "(none)") + ((stringBuilder2.Length > 0) ? (" / exception=" + stringBuilder2) : ""));
+			SbMain.Log.LogInfo("[SoftBody] DynamicBone reinit did not fully succeed: ran=" + ((stringBuilder.Length > 0) ? stringBuilder.ToString() : "(none)") + ((stringBuilder2.Length > 0) ? (" / exception=" + stringBuilder2) : ""));
 		}
 		if (flag3)
 		{
@@ -266,7 +266,7 @@ internal static class SbRig
 		}
 		catch (Exception ex2)
 		{
-			SbMain.Log.LogInfo("[SoftBody] R6-6 Could not reinitialize DynamicBone even with the enabled toggle: " + ex2.Message);
+			SbMain.Log.LogInfo("[SoftBody] Could not reinitialize DynamicBone even with the enabled toggle: " + ex2.Message);
 			return false;
 		}
 	}
@@ -422,7 +422,7 @@ internal static class SbRig
 				}
 			}
 			bool flag = _bulks.ContainsKey(sbOffCheckEntry.Db);
-			SbMain.Log.LogInfo("[SoftBody][OffCheck] " + ((sbOffCheckEntry.Owner != null) ? sbOffCheckEntry.Owner.name : "?") + " " + sbOffCheckEntry.Db.Comment + " diff=" + num2.ToString("F3") + "°(bones=" + num + ((num3 >= 0 && bones[num3] != null) ? (" max=" + bones[num3].name) : "") + ", DB.enabled=" + sbOffCheckEntry.Db.enabled + ", bulk registered=" + flag + ", reference point=after LateUpdate of all target DBs R33-4)" + ((num2 < 0.001f && !flag) ? " OK" : " differs (cause undetermined)"));
+			SbMain.Log.LogInfo("[SoftBody][OffCheck] " + ((sbOffCheckEntry.Owner != null) ? sbOffCheckEntry.Owner.name : "?") + " " + sbOffCheckEntry.Db.Comment + " diff=" + num2.ToString("F3") + "°(bones=" + num + ((num3 >= 0 && bones[num3] != null) ? (" max=" + bones[num3].name) : "") + ", DB.enabled=" + sbOffCheckEntry.Db.enabled + ", bulk registered=" + flag + ", reference point=after LateUpdate of all target DBs)" + ((num2 < 0.001f && !flag) ? " OK" : " differs (cause undetermined)"));
 		}
 	}
 
@@ -470,7 +470,7 @@ internal static class SbRig
 		{
 			CaptureAnchorSnapshot(value);
 		}
-		// Release 1.0: at strength 0 the part is the game's again (DynamicBone runs).
+		// At strength 0 the part is the game's again (DynamicBone runs).
 		bool num = value.Built && value.HandlersReady && value.Owner != null && !SbUI.IsGroupDisabled(value) && !value.Owner.MeshGainZero(value.Settings);
 		if (value.Owner != null)
 		{
@@ -691,7 +691,7 @@ internal static class SbRig
 				if (!_liveLengthVerified)
 				{
 					_liveLengthVerified = true;
-					SbMain.Log.LogInfo("[SoftBody] R31 Live line length self-check: " + length + " chars (limit 200: " + ((length <= 200) ? "OK" : "NG, truncating") + ")");
+					SbMain.Log.LogInfo("[SoftBody] Live line length self-check: " + length + " chars (limit 200: " + ((length <= 200) ? "OK" : "NG, truncating") + ")");
 				}
 				if (liveSb.Length > 200)
 				{
@@ -863,7 +863,7 @@ internal static class SbRig
 				if (Time.fixedTime - value2.LastTeleportLogTime > 1f)
 				{
 					value2.LastTeleportLogTime = Time.fixedTime;
-					SbMain.LogDetail("[SoftBody] R4-2 teleport detected (speed computed in LateUpdate/sticky): " + value2.Owner.name + " " + value2.GroupKey + " speed=" + value.TeleportSpeedMps.ToString("F2") + "m/s (threshold=" + 8f + ") angular speed=" + value.TeleportAngSpeedDps.ToString("F1") + "°/s (threshold=" + 900f + ") => requesting shell reset x=T,v=0");
+					SbMain.LogDetail("[SoftBody] teleport detected (speed computed in LateUpdate/sticky): " + value2.Owner.name + " " + value2.GroupKey + " speed=" + value.TeleportSpeedMps.ToString("F2") + "m/s (threshold=" + 8f + ") angular speed=" + value.TeleportAngSpeedDps.ToString("F1") + "°/s (threshold=" + 900f + ") => requesting shell reset x=T,v=0");
 				}
 			}
 		}

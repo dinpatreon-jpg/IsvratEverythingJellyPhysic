@@ -1415,7 +1415,7 @@ internal static class SbSkin
 		Vector3 upAnatBind = ((bind != null && bind.HasUp && bind.UpAnatBind.sqrMagnitude > 1E-08f) ? bind.UpAnatBind.normalized : Vector3.up);
 		if (bind == null || !bind.HasUp)
 		{
-			SbMain.Log.LogInfo("[SoftBody] R10-5 " + bulk.GroupKey + " up_anat(bind) could not be built from bones, so bind-space (0,1,0) (=mesh-local up. HS2 body mesh is Y-up in bind) is used as the 0° azimuth reference. Not substituted with world up");
+			SbMain.Log.LogInfo("[SoftBody] " + bulk.GroupKey + " up_anat(bind) could not be built from bones, so bind-space (0,1,0) (=mesh-local up. HS2 body mesh is Y-up in bind) is used as the 0° azimuth reference. Not substituted with world up");
 		}
 		float bindToWorldScale = ComputeRegionBindToWorldScale(sbSkinRegion, orig);
 		sbSkinRegion.PendingChart = SbLayout.BuildChart(bulk.IsMune, sbSkinRegion.VertIdx, sbSkinRegion.RestBindPos, sbSkinRegion.RestBindNormal, orig.Triangles, sbSkinRegion.VertToLocalIdx, bulk.BoneOriginBind, axisHintBind, hasAxisHint, array, upAnatBind, bindToWorldScale, bulk.GroupKey);
@@ -1596,7 +1596,7 @@ internal static class SbSkin
 		list.Reverse();
 		if (num > 0)
 		{
-			SbMain.Log.LogInfo("[SoftBody] R8-5/R9-3 FinalizeShellBinding: found pending entries whose Owner differs from the caller (" + ((owner != null) ? owner.name : "null") + "), count=" + num + ". Processing only own entries; these remain in _pendingBuilds");
+			SbMain.Log.LogInfo("[SoftBody] FinalizeShellBinding: found pending entries whose Owner differs from the caller (" + ((owner != null) ? owner.name : "null") + "), count=" + num + ". Processing only own entries; these remain in _pendingBuilds");
 		}
 		if (list.Count == 0)
 		{
@@ -1618,7 +1618,7 @@ internal static class SbSkin
 			}
 			catch (Exception ex)
 			{
-				SbMain.Log.LogInfo("[SoftBody] R9-4 FinalizeShellBinding: region " + ((list[i] != null && list[i].Bulk != null) ? list[i].Bulk.GroupKey : "?") + " threw an exception. Excluding this region and continuing: " + ex);
+				SbMain.Log.LogInfo("[SoftBody] FinalizeShellBinding: region " + ((list[i] != null && list[i].Bulk != null) ? list[i].Bulk.GroupKey : "?") + " threw an exception. Excluding this region and continuing: " + ex);
 			}
 		}
 		for (int j = 0; j < list2.Count; j++)
@@ -1629,7 +1629,7 @@ internal static class SbSkin
 			}
 			catch (Exception ex2)
 			{
-				SbMain.Log.LogInfo("[SoftBody] R9-4 exception in RebuildApplierBuffers (excluding only this SMR): " + ((list2[j] != null && list2[j].Smr != null) ? list2[j].Smr.name : "?") + " : " + ex2);
+				SbMain.Log.LogInfo("[SoftBody] exception in RebuildApplierBuffers (excluding only this SMR): " + ((list2[j] != null && list2[j].Smr != null) ? list2[j].Smr.name : "?") + " : " + ex2);
 			}
 		}
 	}
@@ -1981,7 +1981,7 @@ internal static class SbSkin
 				applier.SeamGroups = list4.ToArray();
 				applier.SeamGroupRep = list5.ToArray();
 			}
-			SbMain.LogDetail("[SoftBody] R15-3 seam welding (union-find/transitive closure): groups=" + list4.Count + " non-representative vertices=" + applier.SeamDuplicateVertCount + " / vertices in multiple groups (before merge=R14 method)=" + num13 + "(>0 means R14 copied several representative values to the same vertex=cause of the seam normal mismatch)");
+			SbMain.LogDetail("[SoftBody] seam welding (union-find/transitive closure): groups=" + list4.Count + " non-representative vertices=" + applier.SeamDuplicateVertCount + " / vertices in multiple groups (before merge)=" + num13 + "(>0 means several representative values went to the same vertex=cause of the seam normal mismatch)");
 		}
 		applier.ClothFollowVertCount = 0;
 		for (int num16 = 0; num16 < applier.Regions.Count; num16++)
@@ -2071,7 +2071,7 @@ internal static class SbSkin
 		int count = applier.Regions.Count;
 		if (count > 31)
 		{
-			SbMain.Log.LogInfo("[SoftBody] R15-4 build failed: region count=" + count + " exceeds the limit of 31 (" + ((applier.Smr != null) ? applier.Smr.name : "?") + "). The enabled-region bitmask (R14-7 askin last-wins table signature) cannot represent regions from the 32nd on, which would cause an asymmetry where Morph accumulates but Finalize cannot output the displacement, so this applier is not built (stays Built=false)");
+			SbMain.Log.LogInfo("[SoftBody] build failed: region count=" + count + " exceeds the limit of 31 (" + ((applier.Smr != null) ? applier.Smr.name : "?") + "). The enabled-region bitmask (askin last-wins table signature) cannot represent regions from the 32nd on, which would cause an asymmetry where Morph accumulates but Finalize cannot output the displacement, so this applier is not built (stays Built=false)");
 			return false;
 		}
 		applier.RegionEnabled = new bool[count];
@@ -2155,7 +2155,7 @@ internal static class SbSkin
 		}
 		if (!applier.IsCloth)
 		{
-			SbMain.LogDetail("[SoftBody] R13-3 parallel table build: " + ((applier.Smr != null) ? applier.Smr.name : "?") + " written vertices=" + num + " vertex->adjacent triangle entries=" + num5 + " worker threads=" + SbWorkers.WorkerCount + "(+1 main) | v4: Morph CSR / surface relaxation (red-black Gauss-Seidel) / region membership table were removed and replaced with barycentric interpolation of the shell displacement (ShellCsr)");
+			SbMain.LogDetail("[SoftBody] parallel table build: " + ((applier.Smr != null) ? applier.Smr.name : "?") + " written vertices=" + num + " vertex->adjacent triangle entries=" + num5 + " worker threads=" + SbWorkers.WorkerCount + "(+1 main) | v4: Morph CSR / surface relaxation (red-black Gauss-Seidel) / region membership table were removed and replaced with barycentric interpolation of the shell displacement (ShellCsr)");
 		}
 		return true;
 	}
@@ -2671,7 +2671,7 @@ internal static class SbSkin
 					}
 				}
 			}
-			SbMain.Log.LogInfo("[SoftBody] " + owner.name + " enabled regions (group ON)=0, so the mesh is written back to orig and further LateUpdate processing stops (R4-13/R5-6)");
+			SbMain.Log.LogInfo("[SoftBody] " + owner.name + " enabled regions (group ON)=0, so the mesh is written back to orig and further LateUpdate processing stops");
 			return;
 		}
 		owner.SoftRegionsAllDisabledHandled = false;
@@ -3359,12 +3359,12 @@ internal static class SbSkin
 		SbSoft.ApplyVerticesNormalsTangents(applier.Smr, orig, applier.WorkVerts, applier.WorkNormals, applier.WorkTangents, recalcBounds: false);
 	}
 
-	/// <summary>1.0.16: "every Nth frame" counts this character's solves,
+	/// <summary>"Every Nth frame" counts this character's solves,
 	/// not the game's frames. With Balanced/Fast the flesh is solved only every
 	/// 2nd/3rd frame, on the character's own phase, and Time.frameCount % N
 	/// could then never fall on a solved frame: the clothes with little
-	/// following, the clothes' shading and the body's tangents stayed as they
-	/// were while the skin moved (skin through the jacket on Fast). A solve
+	/// following, the clothes' shading and the body's tangents would stay as
+	/// they are while the skin moves (skin through the jacket on Fast). A solve
 	/// that covers several frames counts as that many.</summary>
 	private static bool EveryNthSolve(SbChara owner, int frames)
 	{
@@ -3412,12 +3412,12 @@ internal static class SbSkin
 		pipe.ClearCloth();
 	}
 
-	/// <summary>1.0.16: a garment that barely follows the body
+	/// <summary>A garment that barely follows the body
 	/// (ClothLowImpact) may skip frames only while its own follow moved it
 	/// less than this; above it, it follows every frame - a skipped frame
-	/// under strong shaking left it a frame or two behind the skin. (It was
-	/// the whole body's motion: a swinging breast had a sock's few vertices
-	/// at the knee written every frame.)</summary>
+	/// under strong shaking would leave it a frame or two behind the skin.
+	/// (Its own follow, not the whole body's motion: a swinging breast does
+	/// not make a sock's few vertices at the knee go up every frame.)</summary>
 	private const float LowImpactSkipBelowMm = 3f;
 
 	private static bool ClothPrepare(SbChara owner, SbSkinPipe pipe)
@@ -3670,11 +3670,10 @@ internal static class SbSkin
 		return !hang;
 	}
 
-	/// <summary>Writes the garments. 1.0.16: a garment whose vertices did
+	/// <summary>Writes the garments. A garment whose vertices did
 	/// not change since its last upload (the breasts swing, the skirt on
-	/// the still legs maps to the same shape) is not uploaded again - the
-	/// body has skipped such uploads since 1.0.7, every garment was
-	/// written whole every frame. A frame with normals still goes up if the
+	/// the still legs maps to the same shape) is not uploaded again, like
+	/// the body. A frame with normals still goes up if the
 	/// last upload had none.</summary>
 	private static void ClothApply(SbSkinPipe pipe)
 	{
@@ -3945,8 +3944,8 @@ internal static class SbSkin
 		pipe.BodyWritten = false;
 		pipe.FrameJob = false;
 		pipe.SkinMs = 0f;
-		// Release 1.0: tangents every TangentUpdateInterval frames here too
-		// (the pipelined path ignored the setting: 1.5 ms of upload per frame).
+		// Tangents every TangentUpdateInterval frames here too (on every
+		// frame they cost 1.5 ms of upload).
 		pipe.DoTangents = SbPerfTune.Tangents && ShouldUpdateTangentsThisFrame(owner);
 		if (bodyApplier.BodyNormals == null || !bodyApplier.BodyNormals.Matches(bodyApplier))
 		{
@@ -4137,8 +4136,8 @@ internal static class SbSkin
 	/// same body: well below a pixel at any distance.</summary>
 	private const float SameVertex = 2E-06f;
 
-	/// <summary>1.0.7: a still body (resting breasts and lattices, a still
-	/// pose) maps to the same vertices every frame; uploading them again cost
+	/// <summary>A still body (resting breasts and lattices, a still
+	/// pose) maps to the same vertices every frame; uploading them again costs
 	/// 3.6-6.4 ms of the main thread per character. Skipped when the
 	/// vertices did not change since this applier's last upload, the mesh is
 	/// the same one and nothing else wrote it, and no fine contact is shown.</summary>
@@ -4371,7 +4370,7 @@ internal static class SbSkin
 			}
 		}
 		bool flag = num2 == 0 && num3 == 0;
-		SbMain.Log.LogInfo("[SoftBody][BypassCheck] " + owner.name + " R22-A cfg Diagnostics/ShellDebugBypass=true (solver skipped, x=T) self-check: " + (flag ? ("MATCH (positions and normals bit-identical for all vertices (" + num + ") => zero displacement=no visible change)") : ("MISMATCH vertices=" + num2 + "/" + num + "(max diff=" + num4.ToString("E3") + " bind distance @vert " + num6 + ") normals=" + num3 + "/" + num + "(max diff=" + num5.ToString("F4") + "° @vert " + num7 + ")")));
+		SbMain.Log.LogInfo("[SoftBody][BypassCheck] " + owner.name + " cfg Diagnostics/ShellDebugBypass=true (solver skipped, x=T) self-check: " + (flag ? ("MATCH (positions and normals bit-identical for all vertices (" + num + ") => zero displacement=no visible change)") : ("MISMATCH vertices=" + num2 + "/" + num + "(max diff=" + num4.ToString("E3") + " bind distance @vert " + num6 + ") normals=" + num3 + "/" + num + "(max diff=" + num5.ToString("F4") + "° @vert " + num7 + ")")));
 	}
 
 	internal static SbTornStats CountTornEdges(SbSkinApplier ap, SbOriginalMeshData orig)
@@ -4655,7 +4654,7 @@ internal static class SbSkin
 					.Append(shell.LastSubsteps)
 					.Append("×")
 					.Append(shell.LastSubstepDtMs.ToString("F1"))
-					.Append("ms (R23-1 variable dt)")
+					.Append("ms (variable dt)")
 					.Append(" max|x-T|=")
 					.Append(shell.MaxDevMm.ToString("F2"))
 					.Append("mm")
@@ -4708,21 +4707,21 @@ internal static class SbSkin
 		}
 		int num2 = ((applier.AffectedVertList != null) ? applier.AffectedVertList.Length : 0);
 		int num3 = ((applier.AffectedTriVerts != null) ? (applier.AffectedTriVerts.Length / 3) : 0);
-		string text = " R13-3 threads=" + SbWorkers.WorkerCount + " workers + 1 main (cfg Physics/WorkerThreads=" + ((SbMain.CfgWorkerThreads != null) ? SbMain.CfgWorkerThreads.Value : 0) + ", 0=single-thread path) R14-8 parallel usable (Available)=" + SbWorkers.Available + " hang detected=" + SbWorkers.HangDetected + " R16-1 degraded to single-thread (old worker Join failed)=" + SbWorkers.SingleThreadDegraded + " completion waits over 2s=" + SbWorkers.LongWaitCount;
+		string text = " threads=" + SbWorkers.WorkerCount + " workers + 1 main (cfg Physics/WorkerThreads=" + ((SbMain.CfgWorkerThreads != null) ? SbMain.CfgWorkerThreads.Value : 0) + ", 0=single-thread path) parallel usable (Available)=" + SbWorkers.Available + " hang detected=" + SbWorkers.HangDetected + " degraded to single-thread (old worker Join failed)=" + SbWorkers.SingleThreadDegraded + " completion waits over 2s=" + SbWorkers.LongWaitCount;
 		if (SbMain.CfgThreadingVerify != null && SbMain.CfgThreadingVerify.Value && !applier.VerifyRan)
 		{
 			text += " cross-check (ThreadingVerify) body=not run in this window (did not take the parallel path)";
 		}
 		else if (SbMain.CfgThreadingVerify != null && SbMain.CfgThreadingVerify.Value)
 		{
-			text = text + " cross-check (ThreadingVerify) body max diff: pure skin=" + ((applier.VerifyMaxPureSkinMmInWindow >= 0f) ? applier.VerifyMaxPureSkinMmInWindow.ToString("F5") : "-") + "mm vertices=" + ((applier.VerifyMaxVertMmInWindow >= 0f) ? applier.VerifyMaxVertMmInWindow.ToString("F5") : "-") + "mm normals=" + ((applier.VerifyMaxNormalDegInWindow >= 0f) ? applier.VerifyMaxNormalDegInWindow.ToString("F4") : "-") + " deg (accept: vertices<0.01mm. Since R14-8 the single-thread side uses the same vertex-driven implementation, so normals should likewise be near 0)";
+			text = text + " cross-check (ThreadingVerify) body max diff: pure skin=" + ((applier.VerifyMaxPureSkinMmInWindow >= 0f) ? applier.VerifyMaxPureSkinMmInWindow.ToString("F5") : "-") + "mm vertices=" + ((applier.VerifyMaxVertMmInWindow >= 0f) ? applier.VerifyMaxVertMmInWindow.ToString("F5") : "-") + "mm normals=" + ((applier.VerifyMaxNormalDegInWindow >= 0f) ? applier.VerifyMaxNormalDegInWindow.ToString("F4") : "-") + " deg (accept: vertices<0.01mm. The single-thread side uses the same vertex-driven implementation, so normals should likewise be near 0)";
 		}
 		applier.VerifyMaxPureSkinMmInWindow = -1f;
 		applier.VerifyMaxVertMmInWindow = -1f;
 		applier.VerifyMaxNormalDegInWindow = -1f;
 		applier.VerifyRan = false;
 		int num4 = ((applier.ShellEntryRegion != null) ? applier.ShellEntryRegion.Length : 0);
-		return " | v4 body mesh size: shell-bound vertices=" + num + " transfer entries=" + num4 + " written vertices=" + num2 + " AffectedTri=" + num3 + " R11-8b normal-accumulated triangles (last frame. The parallel path is vertex-driven, so the count is cumulative = about 3x the single-thread path count)=" + applier.LastNormalTriangles + " R12-2 tangent-accumulated triangles (last frame, counted as above)=" + applier.LastTangentTriangles + text + " R11-10/R12-2 seam duplicate groups=" + ((applier.SeamGroups != null) ? applier.SeamGroups.Length : 0) + " / synced vertices=" + applier.SeamDuplicateVertCount + " (only displacement and normals are welded. Tangents are not welded)";
+		return " | v4 body mesh size: shell-bound vertices=" + num + " transfer entries=" + num4 + " written vertices=" + num2 + " AffectedTri=" + num3 + " normal-accumulated triangles (last frame. The parallel path is vertex-driven, so the count is cumulative = about 3x the single-thread path count)=" + applier.LastNormalTriangles + " tangent-accumulated triangles (last frame, counted as above)=" + applier.LastTangentTriangles + text + " seam duplicate groups=" + ((applier.SeamGroups != null) ? applier.SeamGroups.Length : 0) + " / synced vertices=" + applier.SeamDuplicateVertCount + " (only displacement and normals are welded. Tangents are not welded)";
 	}
 
 	internal static string DescribeClothPerf(SbChara owner, bool resetAccum)
@@ -4732,7 +4731,7 @@ internal static class SbSkin
 			return null;
 		}
 		StringBuilder stringBuilder = new StringBuilder();
-		stringBuilder.Append("[SoftBody][Perf] ").Append(owner.name).Append(" per garment SMR (R4-17):");
+		stringBuilder.Append("[SoftBody][Perf] ").Append(owner.name).Append(" per garment SMR:");
 		bool flag = false;
 		for (int i = 0; i < owner.ClothSmrs.Count; i++)
 		{
@@ -4763,7 +4762,7 @@ internal static class SbSkin
 					.Append(" frames)");
 				if (applier.ClothDispClampCountInWindow > 0)
 				{
-					stringBuilder.Append(" R7-14/R9-7 displacement clamp (DistanceLimit x").Append(1.05f.ToString("F2")).Append(". A detector that is normally never reached)=")
+					stringBuilder.Append(" displacement clamp (DistanceLimit x").Append(1.05f.ToString("F2")).Append(". A detector that is normally never reached)=")
 						.Append(applier.ClothDispClampCountInWindow)
 						.Append("")
 						.Append(" max before clamp=")
@@ -4772,11 +4771,11 @@ internal static class SbSkin
 				}
 				if (SbMain.CfgThreadingVerify != null && SbMain.CfgThreadingVerify.Value && !applier.VerifyRan)
 				{
-					stringBuilder.Append(" R14-8 cross-check (garment)=not run in this window (did not take the parallel path)");
+					stringBuilder.Append(" cross-check (garment)=not run in this window (did not take the parallel path)");
 				}
 				else if (SbMain.CfgThreadingVerify != null && SbMain.CfgThreadingVerify.Value)
 				{
-					stringBuilder.Append(" R14-8 cross-check (garment) max diff: pure skin=").Append((applier.VerifyMaxPureSkinMmInWindow >= 0f) ? applier.VerifyMaxPureSkinMmInWindow.ToString("F5") : "-").Append("mm vertices=")
+					stringBuilder.Append(" cross-check (garment) max diff: pure skin=").Append((applier.VerifyMaxPureSkinMmInWindow >= 0f) ? applier.VerifyMaxPureSkinMmInWindow.ToString("F5") : "-").Append("mm vertices=")
 						.Append((applier.VerifyMaxVertMmInWindow >= 0f) ? applier.VerifyMaxVertMmInWindow.ToString("F5") : "-")
 						.Append("mm normals=")
 						.Append((applier.VerifyMaxNormalDegInWindow >= 0f) ? applier.VerifyMaxNormalDegInWindow.ToString("F4") : "-")
@@ -5285,7 +5284,7 @@ internal static class SbSkin
 			_lastThreadErrorLogTime = realtimeSinceStartup;
 			int threadErrorSuppressed = _threadErrorSuppressed;
 			_threadErrorSuppressed = 0;
-			SbMain.Log.LogInfo("[SoftBody] R14-9/R13-3 exception in worker thread (" + stage + "). Falling back to the single-thread path for this frame" + ((threadErrorSuppressed > 0) ? ("(similar logs suppressed in the last 10 s=" + threadErrorSuppressed + ")") : "") + ": " + e);
+			SbMain.Log.LogInfo("[SoftBody] exception in worker thread (" + stage + "). Falling back to the single-thread path for this frame" + ((threadErrorSuppressed > 0) ? ("(similar logs suppressed in the last 10 s=" + threadErrorSuppressed + ")") : "") + ": " + e);
 		}
 	}
 
@@ -5296,14 +5295,14 @@ internal static class SbSkin
 			return;
 		}
 		WorkerHangFatal = true;
-		SbMain.Log.LogInfo("[SoftBody] R14-2 worker thread not responding (" + stage + "). Main cannot write the arrays the running workers use, so instead of falling back to single-thread, the whole plugin is emergency-stopped and returned to vanilla. R15-1: recover via any of 'turn the whole plugin OFF->ON'/'change cfg Physics/WorkerThreads'/'rebuild the character (replace_chara etc.)'. To run single-threaded permanently, set cfg Physics/WorkerThreads=0(this change itself also resets the hang state): " + ((e != null) ? e.ToString() : "(no details)"));
+		SbMain.Log.LogInfo("[SoftBody] worker thread not responding (" + stage + "). Main cannot write the arrays the running workers use, so instead of falling back to single-thread, the whole plugin is emergency-stopped and returned to vanilla. Recover via any of 'turn the whole plugin OFF->ON'/'change cfg Physics/WorkerThreads'/'rebuild the character (replace_chara etc.)'. To run single-threaded permanently, set cfg Physics/WorkerThreads=0(this change itself also resets the hang state): " + ((e != null) ? e.ToString() : "(no details)"));
 		try
 		{
 			SbMain.GloballyEnabled = false;
 		}
 		catch (Exception ex)
 		{
-			SbMain.Log.LogInfo("[SoftBody] R14-2 exception writing cfg for the emergency stop: " + ex.Message);
+			SbMain.Log.LogInfo("[SoftBody] exception writing cfg for the emergency stop: " + ex.Message);
 		}
 	}
 
@@ -5342,7 +5341,7 @@ internal static class SbSkin
 		SbShellAsync.ResetHang();
 		try
 		{
-			SbMain.Log.LogInfo("[SoftBody] R15-1 cleared the worker hang state (WorkerHangFatal) (" + reason + "). Returning to the normal render path from the next LateUpdate");
+			SbMain.Log.LogInfo("[SoftBody] cleared the worker hang state (WorkerHangFatal) (" + reason + "). Returning to the normal render path from the next LateUpdate");
 		}
 		catch
 		{
@@ -6301,10 +6300,10 @@ internal static class SbSkin
 		{
 			return BuildForClothSpatial(bulk, bodyRegion, clothSmr, orig);
 		}
-		// 1.0.13: pantyhose and socks follow the legs by proximity - bound to
+		// Pantyhose and socks follow the legs by proximity - bound to
 		// the skin's triangles, with the skin kept under them - like skirts.
 		// Bound by their bones (nearest three skin points, no skin-under) the
-		// calves pushed through tights as soon as they swung far.
+		// calves would push through tights as soon as they swing far.
 		if (TightLegGarment(bulk, clothSmr) && (bodyRegion.LowerTissue == null || !bodyRegion.LowerTissue.ArmMode))
 		{
 			return BuildForClothSpatial(bulk, bodyRegion, clothSmr, orig);
@@ -6317,12 +6316,12 @@ internal static class SbSkin
 			// that already), or the butt moves straight through it.
 			return LowerSpatialFor(bulk, bodyRegion, clothSmr, orig);
 		}
-		// 1.0.16: every garment skinned to this part's bones follows by
+		// Every garment skinned to this part's bones follows by
 		// proximity - bound to the skin's own triangles, with the skin kept
 		// under it - like tights, skirts and breast garments. Bound by their
 		// bones (the nearest three skin points: moved, not turned, no skin
-		// kept under them) shorts stayed where they were while the tights
-		// under them rose with the butt's flesh. Sleeves come here too, from
+		// kept under them) shorts would stay where they are while the tights
+		// under them rise with the butt's flesh. Sleeves come here too, from
 		// the arm parts (SbGame.IsArmClothBone). Bound to the same skin triangles every
 		// layer keeps its own gap over the same skin, so skin - tights -
 		// shorts stay in that order by themselves.
@@ -6577,7 +6576,7 @@ internal static class SbSkin
 
 	/// <summary>Which body parts a proximity-bound garment region follows
 	/// (SbSkinRegion.ClothSpatialKind): 0 the breasts, 1 butt and legs,
-	/// 2 the arms (1.0.16 - before, a sleeve followed no arm part).</summary>
+	/// 2 the arms (sleeves).</summary>
 	private static int SpatialKindOf(SbBulk bulk, SbSkinRegion bodyRegion)
 	{
 		if (bulk.IsMune)
@@ -7956,7 +7955,7 @@ internal static class SbSkin
 				}
 				catch (Exception ex)
 				{
-					SbMain.Log.LogInfo("[SoftBody] R9-5 exception in the garment applier's RebuildApplierBuffers: " + ((smr != null) ? smr.name : "?") + " : " + ex);
+					SbMain.Log.LogInfo("[SoftBody] exception in the garment applier's RebuildApplierBuffers: " + ((smr != null) ? smr.name : "?") + " : " + ex);
 				}
 			}
 			for (int j = 0; j < _pendingClothLogs.Count; j++)
@@ -7965,7 +7964,7 @@ internal static class SbSkin
 				SbSkinApplier applier = sbPendingClothLog.Applier;
 				int num = applier?.ClothTotalVertCount ?? sbPendingClothLog.FallbackTotalV;
 				float num2 = ((num > 0) ? (100f * (float)sbPendingClothLog.FollowCount / (float)num) : 0f);
-				SbMain.LogDetail("[SoftBody][ClothFollow] " + sbPendingClothLog.GroupKey + " " + ((sbPendingClothLog.Smr != null) ? sbPendingClothLog.Smr.name : "?") + " follow vertices=" + sbPendingClothLog.FollowCount + "/" + num + "(" + num2.ToString("F2") + "%) SMR total follow vertices=" + (applier?.ClothFollowVertCount ?? sbPendingClothLog.FollowCount) + ((applier != null && applier.ClothLowImpact) ? (" R4-17/R5-7 outside the zone (under 1%) => vertices are also thinned by cfg Physics/ClothLowImpactInterval(" + ((SbMain.CfgClothLowImpactInterval != null) ? SbMain.CfgClothLowImpactInterval.Value : 2) + ")") : ""));
+				SbMain.LogDetail("[SoftBody][ClothFollow] " + sbPendingClothLog.GroupKey + " " + ((sbPendingClothLog.Smr != null) ? sbPendingClothLog.Smr.name : "?") + " follow vertices=" + sbPendingClothLog.FollowCount + "/" + num + "(" + num2.ToString("F2") + "%) SMR total follow vertices=" + (applier?.ClothFollowVertCount ?? sbPendingClothLog.FollowCount) + ((applier != null && applier.ClothLowImpact) ? (" outside the zone (under 1%) => vertices are also thinned by cfg Physics/ClothLowImpactInterval(" + ((SbMain.CfgClothLowImpactInterval != null) ? SbMain.CfgClothLowImpactInterval.Value : 2) + ")") : ""));
 			}
 		}
 		finally
@@ -8327,8 +8326,8 @@ internal static class SbSkin
 
 	private static void ClothFollowRange(SbSkinApplier bodyApplier, SbSkinApplier clothApplier, SbSkinRegion region, SbOriginalMeshData clothOrig, float maxDispUnits, int start, int end, ref int appliedCount, ref float maxDispMm, ref int clampCount, ref float clampPeakMm, bool cachedInverse = true)
 	{
-		// 1.0.16: every garment region is proximity-bound (the bone binding,
-		// three nearest skin points, is gone).
+		// Every garment region is proximity-bound (to the skin's own
+		// triangles).
 		if (region.ClothNbrStart == null || ClothRowsFollow(bodyApplier, clothApplier, region, clothOrig, maxDispUnits, start, end, ref appliedCount, ref maxDispMm, ref clampCount, ref clampPeakMm, cachedInverse))
 		{
 			return;
@@ -8578,14 +8577,13 @@ internal static class SbSkin
 		}
 	}
 
-	/// <summary>1.0.16: a garment's points that belong to a sleeve - half or
+	/// <summary>A garment's points that belong to a sleeve - half or
 	/// more of their skinning on the bones of an arm part that has its own
 	/// mesh region on this body - or null. The breasts' and the butt's
 	/// garment regions leave them to the arms' region (built after them),
-	/// which sees the whole arm: bound by the breasts' region (its reach
-	/// takes in most of the upper sleeve) only the arm skin inside that
-	/// region's box was seen, and the upper arm came through the sleeve
-	/// where the box ended.</summary>
+	/// which sees the whole arm: the breasts' region (its reach takes in
+	/// most of the upper sleeve) sees only the arm skin inside its box, and
+	/// the upper arm would come through the sleeve where the box ends.</summary>
 	private static bool[] ArmOwnedVerts(SbSkinApplier bodyAp, SbOriginalMeshData orig, out int count)
 	{
 		count = 0;
@@ -8851,7 +8849,7 @@ internal static class SbSkin
 		return sbLowerMeshInput;
 	}
 
-	/// <summary>MeinaJelly: the lower-body input with a segment's bones marked
+	/// <summary>The lower-body input with a segment's bones marked
 	/// instead of the hip / butt / thigh ones (arrays are shared, read-only).</summary>
 	internal static SbLowerMeshInput SegmentInput(SbLowerMeshInput lower, int segment, bool left)
 	{
@@ -9432,29 +9430,41 @@ internal static class SbSkin
 		region.ClothTightNormal = (flag ? array : null);
 	}
 
+	// The cloth floor's settings are the Clothes page's "Through the body"
+	// sliders (SbMain.ApplyClothFit); the values here are their standard.
+
 	/// <summary>Gap a garment keeps above the skin under it, as a share of
 	/// its gap in the current pose without flesh motion.</summary>
-	internal const float ClothFloorKeep = 0.9f;
+	internal static float ClothFloorKeep = 0.9f;
 
 	/// <summary>Garment points farther than this from the skin (a skirt's
 	/// hem, a loose coat) hang free: no floor.</summary>
-	internal const float ClothFloorBandM = 0.03f;
+	internal static float ClothFloorBandM = 0.03f;
 
-	/// <summary>1.0.16: garment points that sit up to this deep inside the
+	/// <summary>Garment points that sit up to this deep inside the
 	/// skin in the game's own pose (pantyhose hugging the leg, a tight
 	/// waistband) are held too - no deeper than they sit there.</summary>
-	internal const float ClothFloorInsideM = 0.01f;
+	internal static float ClothFloorInsideM = 0.01f;
 
-	/// <summary>1.0.16: while the skin moves outward under a garment, the
+	/// <summary>While the skin moves outward under a garment, the
 	/// garment keeps this share of that motion as extra room, up to
 	/// ClothFloorClearM. Skin moved by the lattice is faceted between its
 	/// vertices by up to about a millimetre; a garment held a few tenths of a
-	/// millimetre above it lost to those facets in patches.</summary>
-	internal const float ClothFloorClearShare = 0.05f;
+	/// millimetre above it would lose to those facets in patches. The skin
+	/// held under a garment (SkinUnderPullRange) keeps the same room.</summary>
+	internal static float ClothFloorClearShare = 0.05f;
 
-	internal const float ClothFloorClearM = 0.002f;
+	internal static float ClothFloorClearM = 0.002f;
 
-	/// <summary>1.0.16 diagnostics: what the cloth floor did while
+	/// <summary>Extra gap (m) a garment keeps above the skin while the
+	/// flesh moves under it. It fades in over the skin's first
+	/// ClothOffsetRampM of motion, so a still body keeps the game's exact
+	/// fit and the garment never jumps when the flesh starts to move.</summary>
+	internal static float ClothOffsetM;
+
+	internal const float ClothOffsetRampM = 0.003f;
+
+	/// <summary>Diagnostics: what the cloth floor did while
 	/// FloorStatOn (a few seconds after a build; SbChara logs it with the
 	/// "8 s after the build" line). Counted without locks from the worker
 	/// threads - approximate on purpose. 0 pushed out, 1 already clear,
@@ -9474,13 +9484,14 @@ internal static class SbSkin
 	}
 
 	/// <summary>
-	/// The cloth floor (1.0.15, 1.0.16): every garment point within
+	/// The cloth floor: every garment point within
 	/// ClothFloorBandM above the skin, or up to ClothFloorInsideM inside it,
 	/// keeps its place against the skin triangle it is bound to after the
 	/// flesh moved: at least ClothFloorKeep of its gap in this pose (the
 	/// game's own skinning) - a point inside the skin no deeper than it sits
 	/// there - plus room that grows with the skin's outward motion
-	/// (ClothFloorClearShare, up to ClothFloorClearM). It is the LAST step of
+	/// (ClothFloorClearShare, up to ClothFloorClearM) and the Offset
+	/// (ClothOffsetM, faded in with the motion). It is the LAST step of
 	/// the follow - no follow share, gap fade or clamp comes after it - and it
 	/// holds at any amplitude. Layers stay in order by themselves: each keeps
 	/// its own place against the same skin, so tights stay under shorts.
@@ -9548,6 +9559,11 @@ internal static class SbSkin
 		float gap = Vector3.Dot(clothPure + disp - (a * w0 + b * w1 + c * w2), n) * s / m;
 		float outward = Vector3.Dot(da * w0 + db * w1 + dc * w2, n) * s / m;
 		float clear = (outward > 0f) ? Mathf.Min(SbUnits.Len(ClothFloorClearM), outward * ClothFloorClearShare) : 0f;
+		if (ClothOffsetM > 0f)
+		{
+			float moved = Mathf.Clamp01((da * w0 + db * w1 + dc * w2).magnitude / SbUnits.Len(ClothOffsetRampM));
+			clear += SbUnits.Len(ClothOffsetM) * moved * moved * (3f - 2f * moved);
+		}
 		float floor = ((gap0 > 0f) ? (gap0 * ClothFloorKeep) : gap0) + clear;
 		if (!(gap < floor) || float.IsNaN(gap))
 		{
@@ -11566,10 +11582,10 @@ internal static class SbSkin
 		{
 			return;
 		}
-		// 1.0.16: the pull back under the garment is bounded by how far the
+		// The pull back under the garment is bounded by how far the
 		// physics moved this skin point (plus 2 mm), not by a fixed 15 mm -
 		// the flesh moves up to 30 mm under strong shaking, and everything
-		// past 15 mm came through the tights.
+		// past 15 mm would come through the tights.
 		float num2 = SbUnits.Len(0.002f);
 		Vector3[] array2 = (body.ContactClothOn ? body.ContactFineAtVert : null);
 		for (int i = from; i < to; i++)

@@ -607,9 +607,9 @@ internal static class SbAccessoryFollow
 			return false;
 		}
 		// Only skin the mesh actually moves can carry the accessory. Right at
-		// the wrist the lattice holds the skin still (1.7 bound 103 vertices
-		// there and they never moved - the bracelet stood still while the
-		// forearm above it swung): take the nearest moving flesh instead, a
+		// the wrist the lattice holds the skin still (a bracelet bound to it
+		// would stand still while the forearm above it swings): take the
+		// nearest moving flesh instead, a
 		// little weaker the further it is from the skin under the accessory.
 		float num3s = num3;
 		if (driven != null)

@@ -212,10 +212,10 @@ internal sealed class SbContactRefineMesh
 
 	internal bool Parked;
 
-	/// <summary>1.0.9: parked because nothing has touched the breasts for a
+	/// <summary>Parked because nothing has touched the breasts for a
 	/// while (not because their contact is off). The refined copy then draws
 	/// the original triangles and its extra vertices are not recomputed - the
-	/// refinement (midpoints, fine dent, exact skin) cost 3-6 ms of the main
+	/// refinement (midpoints, fine dent, exact skin) costs 3-6 ms of the main
 	/// thread per character every frame, touched or not.</summary>
 	internal bool IdleParked;
 

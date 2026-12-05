@@ -131,7 +131,7 @@ internal sealed class SbSkinRegion
 
 	/// <summary>The body parts a proximity-bound cloth region follows: 0 the
 	/// breasts, 1 butt, thighs and calves (skirts, tights, shorts, trousers),
-	/// 2 the arms (sleeves, 1.0.16). One region of each kind per garment.</summary>
+	/// 2 the arms (sleeves). One region of each kind per garment.</summary>
 	internal int ClothSpatialKind;
 
 	internal int[] ClothNbrVert;

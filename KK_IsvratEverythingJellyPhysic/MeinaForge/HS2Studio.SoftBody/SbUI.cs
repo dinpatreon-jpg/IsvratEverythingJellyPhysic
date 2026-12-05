@@ -65,7 +65,7 @@ internal static partial class SbUI
 		else if (!_lastGloballyEnabled && globallyEnabled)
 		{
 			SbMain.ApplyFixedDeltaTimeOverride();
-			SbSkin.ResetWorkerHangFatal("global OFF->ON (R15-1)");
+			SbSkin.ResetWorkerHangFatal("global OFF->ON");
 			HashSet<SbChara> ownerScratch2 = _ownerScratch;
 			ownerScratch2.Clear();
 			for (int j = 0; j < SbChara.LiveCharas.Count; j++)

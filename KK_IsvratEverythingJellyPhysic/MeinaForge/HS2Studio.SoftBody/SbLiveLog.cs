@@ -88,7 +88,10 @@ internal static class SbLiveLog
 			if (!_warned && _src != null)
 			{
 				_warned = true;
-				_src.LogInfo("[SoftBody] R32-6 Cannot open the live log file (disabled from now on): " + ex.Message);
+				if (MeinaForge.MfLog.On)
+				{
+					_src.LogInfo("[SoftBody] Cannot open the live log file (disabled from now on): " + ex.Message);
+				}
 			}
 			return false;
 		}
@@ -137,7 +140,10 @@ internal static class SbLiveLog
 			if (!_warned && _src != null)
 			{
 				_warned = true;
-				_src.LogInfo("[SoftBody] R32-6 Exception while writing the live log (disabled from now on): " + ex.Message);
+				if (MeinaForge.MfLog.On)
+				{
+					_src.LogInfo("[SoftBody] Exception while writing the live log (disabled from now on): " + ex.Message);
+				}
 			}
 		}
 	}
@@ -177,7 +183,10 @@ internal static class SbLiveLog
 			if (!_warned && _src != null)
 			{
 				_warned = true;
-				_src.LogInfo("[SoftBody] R32-6 Exception in live log Flush (disabled from now on): " + ex.Message);
+				if (MeinaForge.MfLog.On)
+				{
+					_src.LogInfo("[SoftBody] Exception in live log Flush (disabled from now on): " + ex.Message);
+				}
 			}
 		}
 	}
