@@ -146,9 +146,16 @@ internal sealed class SbGroupSettings
 
 	internal bool ContactOn;
 
+	/// <summary>Hinge zones (fingers, knees, elbows): how firmly the joint is
+	/// kept from bending against its anatomy, 0 (ignored) to 100 (never).</summary>
+	internal float HingeStop = 100f;
+
 	internal bool ContactObjects = true;
 
-	internal float ContactYield = 68f;
+	internal float ContactYield = StandardContactYield;
+
+	/// <summary>Breast > Touch > Moves away at its standard.</summary>
+	internal const float StandardContactYield = 68f;
 
 	internal readonly SbContactParams ContactPar = new SbContactParams();
 

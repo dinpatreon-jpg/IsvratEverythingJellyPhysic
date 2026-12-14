@@ -12,6 +12,13 @@ internal static class SbRegions
 
 	internal static readonly bool[] Volumes;
 
+	/// <summary>Mesh regions: 0 breast, 1 butt, 2 thigh, 3 calf, 4 upper
+	/// arm, 5 forearm, 6 belly.</summary>
+	internal static int Count => Volumes.Length;
+
+	/// <summary>The belly's region (SbChara.Belly, segment SbGame.BellySegment).</summary>
+	internal const int BellyRegion = 6;
+
 	internal static readonly Func<SbGroupSettings>[] Defaults;
 
 	private static Dictionary<string, object> NaturalValues(params object[] pairs)
@@ -94,12 +101,13 @@ internal static class SbRegions
 
 	private static void Extend(ref string[] names, ref bool[] volumes, ref Func<SbGroupSettings>[] defaults)
 	{
-		names = new string[6] { "胸", "尻", "太もも", "Calves", "Upper arms", "Forearms" };
-		volumes = new bool[6] { true, true, true, true, true, true };
-		defaults = new Func<SbGroupSettings>[6]
+		names = new string[7] { "胸", "尻", "太もも", "Calves", "Upper arms", "Forearms", "Belly" };
+		volumes = new bool[7] { true, true, true, true, true, true, true };
+		defaults = new Func<SbGroupSettings>[7]
 		{
 			() => SbGroupSettings.CreateDefaults(breast: true),
 			() => LowerDefaults(thigh: false),
+			() => LowerDefaults(thigh: true),
 			() => LowerDefaults(thigh: true),
 			() => LowerDefaults(thigh: true),
 			() => LowerDefaults(thigh: true),
@@ -130,7 +138,7 @@ internal static class SbRegions
 	}
 
 	/// <summary>A limb part saved with the uneven map as it came (the window
-	/// has no map sliders, so it was never tuned) gets the even one.</summary>
+	/// has no map sliders, so it is not tuned by hand) gets the even one.</summary>
 	internal static bool UpgradeLimbMap(SbGroupSettings g)
 	{
 		if (g == null || !Near(g.LowerMapA0, 1.04f) || !Near(g.LowerMapA1, 1.2662824f) || !Near(g.LowerMapB0, 1.094006f) || !Near(g.LowerMapB1, 0.91875607f) || !Near(g.LowerMapB2, 1.2660294f) || !Near(g.LowerMapB3, 1.1775765f))
@@ -336,11 +344,11 @@ internal static class SbRegions
 		}
 		if (region == 2)
 		{
-			// Thighs: forward/back 1.5x as stiff as neutral, sideways a little
-			// softer (DirectionRange 2: 25 points = x2). The less forward/back
+			// Thighs: forward/back 1.5x as stiff as neutral, sideways twice as
+			// free (DirectionRange 2: 25 points = x2). The less forward/back
 			// and more sideways motion comes from the push
 			// (SbLowerTissue.ThighPushForward / ThighPushLateral): a forward
-			// stiffness three times the sideways one made the thigh move in
+			// stiffness three times the sideways one makes the thigh move in
 			// edges.
 			g.TissueForward = ThighForward;
 			g.TissueLateral = ThighLateral;
@@ -355,20 +363,24 @@ internal static class SbRegions
 			// nodes lets them part ways into triangles, and the legs would snap
 			// back faster than any other part (free swing 4.4 Hz against 2.2-2.7
 			// for the torso). So the coupling is firmer, the layers are slower
-			// and heavier, and the motion a bit less (worst faceting on a run
-			// about 0.7 mm, RMS 0.09 mm).
-			g.TissueSoftness = Mathf.Clamp(g.TissueSoftness - 25f, 0f, 100f);
+			// and heavier. Thighs: softness 20 below the part's own (the skin's
+			// swing envelope keeps a soft thigh off its ceiling) and the full
+			// amount; calves 10 below and a bit less amount.
+			g.TissueSoftness = Mathf.Clamp(g.TissueSoftness - (region == 2 ? 20f : 10f), 0f, 100f);
 			g.TissueSpeed = Mathf.Clamp(g.TissueSpeed - 0.6f, -1f, 1f);
 			g.TissueFollow = Mathf.Clamp(g.TissueFollow - 20f, 0f, 100f);
 			g.TissueMobility = Mathf.Clamp(g.TissueMobility - 10f, 0f, 100f);
 			g.TissueSmooth = Mathf.Clamp(g.TissueSmooth + 10f, 0f, 100f);
-			g.TissueAmount = Mathf.Clamp(g.TissueAmount * 0.85f, 0f, 5f);
+			if (region == 3)
+			{
+				g.TissueAmount = Mathf.Clamp(g.TissueAmount * 0.85f, 0f, 5f);
+			}
 		}
-		if ((region == 2 || region == 3) && more > 1f)
+		if (region == 3 && more > 1f)
 		{
-			// Many: the bigger swing would bring triangles back. Firmer coupling
-			// between the lattice nodes, a little more smoothing, and some amount
-			// back for what the firmer coupling takes.
+			// Many calves: the bigger swing would bring triangles back. Firmer
+			// coupling between the lattice nodes, a little more smoothing, and
+			// some amount back for what the firmer coupling takes.
 			g.TissueSoftness = Mathf.Clamp(g.TissueSoftness - 15f, 0f, 100f);
 			g.TissueSmooth = Mathf.Clamp(g.TissueSmooth + 5f, 0f, 100f);
 			g.TissueAmount = Mathf.Clamp(g.TissueAmount * 1.2f, 0f, 5f);
@@ -377,6 +389,28 @@ internal static class SbRegions
 		{
 			// Butt: lighter on its feet than the legs.
 			g.TissueSpeed = Mathf.Clamp(g.TissueSpeed + 0.25f, -1f, 1f);
+		}
+		if (region == BellyRegion)
+		{
+			// Belly: soft fat on a short ring between the ribs and the pelvis,
+			// held at both ends. Set by eye in the window, the same at every
+			// level (the levels differ in amount): slower than a limb's flesh
+			// (x0.86 - a heavier, wider mass), wobbling long, fairly soft, all of its
+			// up-and-down and sideways motion and about half of the forward,
+			// a light landing kick, a short reach (set by eye: on a run the
+			// belly's nodes stand far past the knee and its skin lies on its
+			// ceiling, which the reach scales - the amount and the room move
+			// the belly little), smooth (one wave over the whole belly, no
+			// ripples).
+			g.TissueSpeed = -0.435f;
+			g.Bounce = 0.72f;
+			g.TissueSoftness = 42f;
+			g.TissueVertical = 50f;
+			g.TissueLateral = 50f;
+			g.TissueForward = 28f;
+			g.TissueImpact = 0.53f;
+			g.Reach = 0.70f;
+			g.TissueSmooth = 57f;
 		}
 		return g;
 	}
@@ -392,9 +426,9 @@ internal static class SbRegions
 
 	/// <summary>The thigh's forward/back and sideways firmness (the
 	/// lattice's direction sliders).</summary>
-	internal const float ThighForward = 35f;
+	internal const float ThighForward = 45f;
 
-	internal const float ThighLateral = 60f;
+	internal const float ThighLateral = 55f;
 
 	/// <summary>A thigh saved with forward/back at 10 and sideways at 58 -
 	/// forward three times stiffer than sideways, which moves in edges -

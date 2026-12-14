@@ -14,12 +14,29 @@ internal sealed class SbSurfaceSnapshot
 
 	private static readonly float[] BreastOwnShares = Shares(own: true);
 
-	private static readonly float[] NoShares = new float[16];
-
-	/// <summary>Own body on own breasts: only with "Own hands press".</summary>
-	internal static float[] BreastOwn => SbMain.MeshContactSelf ? BreastOwnShares : NoShares;
+	/// <summary>Own body on own breasts - part of the breasts' Soft contact.</summary>
+	internal static float[] BreastOwn => BreastOwnShares;
 
 	internal static readonly float[] BreastOther = Shares(own: false);
+
+	/// <summary>The other character with its breasts firm (their contact
+	/// off): they give nothing, so this body goes all the way out of them.</summary>
+	internal static readonly float[] BreastOtherFirm = Firm(Shares(own: false));
+
+	private static float[] Firm(float[] s)
+	{
+		float[] a = (float[])s.Clone();
+		a[(int)SbContactPart.Breast] = 1f;
+		return a;
+	}
+
+	/// <summary>Own body on own butt, thighs and belly: the hands and the
+	/// arms, the parts whose bone capsules press them (SbContactMask.Own).</summary>
+	internal static readonly float[] LowerOwn = LowerShares();
+
+	/// <summary>Another body on the butt, thighs and belly: all of it, as on
+	/// the breasts.</summary>
+	internal static float[] LowerOther => BreastOther;
 
 	internal void Begin()
 	{
@@ -33,6 +50,17 @@ internal sealed class SbSurfaceSnapshot
 	{
 		Frames.Add(f);
 		Own.Add(own);
+	}
+
+	private static float[] LowerShares()
+	{
+		float[] array = new float[16];
+		for (int i = 0; i < array.Length; i++)
+		{
+			SbContactPart sbContactPart = (SbContactPart)i;
+			array[i] = ((sbContactPart == SbContactPart.Hand || sbContactPart == SbContactPart.Arm) ? 1f : 0f);
+		}
+		return array;
 	}
 
 	private static float[] Shares(bool own)

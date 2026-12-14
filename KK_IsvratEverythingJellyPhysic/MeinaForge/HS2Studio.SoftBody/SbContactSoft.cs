@@ -73,8 +73,6 @@ internal sealed class SbContactSoft
 		internal int LocNt = -1;
 	}
 
-	internal static bool On = true;
-
 	internal SbContactParams Cp = SbContactParams.Standard;
 
 	internal static int Layers = 4;
@@ -109,7 +107,11 @@ internal sealed class SbContactSoft
 
 	internal static float DepthReachMm = 20f;
 
-	internal static float CoarseLine = 0f;
+	/// <summary>How much the coarse dent follows its fine points' line need
+	/// where that is deeper than the body's own depth under the coarse point
+	/// (Contact > Deep follow): 0 = the coarse dent takes a body no deeper
+	/// than its nearest face, 1 = as deep as the line need asks.</summary>
+	internal static float CoarseLine = 0.5f;
 
 	internal static float SlideTouch = 1f;
 
@@ -160,6 +162,18 @@ internal sealed class SbContactSoft
 	internal static float FaceFull = 0.9f;
 
 	internal static float BesideOut = 0.2f;
+
+	/// <summary>How far along the skin a beside row may slide a point out of
+	/// a body's way (mm; Contact > Side slip).</summary>
+	internal static float SlipMm = 8f;
+
+	/// <summary>Contact > Dent width: the fine dent's width (Cp.FineRhoMm)
+	/// x this.</summary>
+	internal static float WidthScale = 1f;
+
+	/// <summary>How deep the dent may go, as a share of the flesh's
+	/// thickness under it: Cp.Deep (Touch > Dent up to), at most 1.</summary>
+	private float DeepShare => Math.Min(1f, Cp.Deep);
 
 	internal static int Sweeps = 40;
 
@@ -304,6 +318,11 @@ internal sealed class SbContactSoft
 
 	private float[] needC = new float[0];
 
+	/// <summary>Each skin point's need this step before it is held (needC
+	/// holds it and lets it go at the dent's way back): the body's depth
+	/// in the skin now. The coupling takes only this (StepIn).</summary>
+	private float[] needLiveC = new float[0];
+
 	private float[] rawD = new float[0];
 
 	private int[] actC = new int[0];
@@ -434,6 +453,11 @@ internal sealed class SbContactSoft
 
 	internal readonly float[] FineStageMs = new float[9];
 
+	/// <summary>Debug cost line, ms of the last solve: the line needs' parts
+	/// (refine, surface, objects, smoothing, merge), then the after stage's
+	/// (couple weights, rebound, rise, object hold).</summary>
+	internal readonly float[] SubMs = new float[9];
+
 	internal int Touching;
 
 	internal int FineTouching;
@@ -481,17 +505,13 @@ internal sealed class SbContactSoft
 
 	internal static float VolumeMaxMm = 15f;
 
-	internal static bool FarField = true;
+	/// <summary>Where the rise around a touch ends, in its widths (Touch's
+	/// rise width, SbContactParams.VolumeWidthMm) from the touch: whole up
+	/// to the first, none from the second (VolumeTargets).</summary>
+	internal static float RiseEndFrom = 1.5f;
 
-	internal float FarVolumeMm3;
+	internal static float RiseEndTo = 2.5f;
 
-	internal float PushedMm3;
-
-	private float[] farR = new float[0];
-
-	private float[] farP = new float[0];
-
-	private bool farAny;
 
 	private float[] vSd = new float[0];
 
@@ -531,6 +551,14 @@ internal sealed class SbContactSoft
 
 	private bool vHitFresh;
 
+	/// <summary>A record of this solve is being written (SbVolume's
+	/// softrec): keep the push as the stages leave it (RecordState).</summary>
+	internal bool Rec;
+
+	private SbV3[] recA = new SbV3[0];
+
+	private SbV3[] recB = new SbV3[0];
+
 	private float[] vRingLen;
 
 	private int[] vQ = new int[0];
@@ -542,12 +570,6 @@ internal sealed class SbContactSoft
 	private SbV3[] vXN = new SbV3[0];
 
 	private SbV3[] vXp;
-
-	private double vDef;
-
-	private double vPos;
-
-	private bool vHost;
 
 	private float[] rDep = new float[0];
 
@@ -723,8 +745,6 @@ internal sealed class SbContactSoft
 
 	private int[] oList = new int[0];
 
-	internal int ObjectPoints;
-
 	internal float ObjectHoldMaxMm;
 
 	internal float ObjectMs;
@@ -808,8 +828,6 @@ internal sealed class SbContactSoft
 	internal static float CoupleNeedMm = 2f;
 
 	internal static bool Colliders = true;
-
-	internal int Count => ns;
 
 	internal int RefinedCount => nf;
 
@@ -1326,7 +1344,7 @@ internal sealed class SbContactSoft
 			fFade[num14] = num17 * num17 * (3f - 2f * num17);
 			fFree[num14] = fFade[num14] > 0.1f;
 		}
-		Grid(Cp.FineRhoMm, FineCut);
+		Grid(Cp.FineRhoMm * WidthScale, FineCut);
 		List<int>[] array4 = new List<int>[nf];
 		for (int num18 = 0; num18 < nf; num18++)
 		{
@@ -2918,7 +2936,7 @@ internal sealed class SbContactSoft
 		colN = ((col != null) ? Math.Min(ncol, col.Length / 14) : 0);
 		colKeys = colKey;
 		oBxStep++;
-		float fineRhoMm = Cp.FineRhoMm;
+		float fineRhoMm = Cp.FineRhoMm * WidthScale;
 		float fineCut = FineCut;
 		if (gStart != null && (!gridDone || fineRhoMm != gridRho || fineCut != gridCut))
 		{
@@ -2970,8 +2988,8 @@ internal sealed class SbContactSoft
 		long timestamp = Stopwatch.GetTimestamp();
 		float num = 1000f / units;
 		float toW = units / 1000f;
-		float num2 = (dtNow = Math.Max(0f, Math.Min(0.1f, dt)));
-		float num3 = ((Cp.ReleaseMs > 0f) ? ((float)Math.Exp((0f - num2) * 1000f / Cp.ReleaseMs)) : 0f);
+		float num2 = (dtNow = Math.Max(0f, Math.Min(SbClock.Longest, dt)));
+		float num3 = ((Cp.ReleaseMs > 0f) ? ((float)Math.Exp((0f - num2) * 1000f / (Cp.ReleaseMs * SbMain.SpringBackTime))) : 0f);
 		Size();
 		float gripSpreadMm = Cp.GripSpreadMm;
 		if (gripSpreadMm != gripSpreadBuilt && Cp.Grip > 0f)
@@ -3030,7 +3048,7 @@ internal sealed class SbContactSoft
 		LineNeeds(S, SN, have, sur, units, num, toW, num2);
 		StageMs[0] = Ms(timestamp2);
 		timestamp2 = Stopwatch.GetTimestamp();
-		DepthNeed(S, have, sur, num, toW, num2);
+		DepthNeed(S, SN, have, sur, num, toW, num2);
 		StageMs[1] = Ms(timestamp2);
 		timestamp2 = Stopwatch.GetTimestamp();
 		int num5 = 0;
@@ -3270,6 +3288,11 @@ internal sealed class SbContactSoft
 			}
 		}
 		FineStageMs[7] = Ms(timestamp3);
+		for (int fineSt = 0; fineSt < 7; fineSt++)
+		{
+			FineStageMs[fineSt] = 0f;
+		}
+		FineStageMs[8] = 0f;
 		if (Fine)
 		{
 			if (FineLevel(have, sur, num, toW, num3, push, on))
@@ -3302,6 +3325,24 @@ internal sealed class SbContactSoft
 		}
 		FineMs = Ms(timestamp3);
 		long timestamp5 = Stopwatch.GetTimestamp();
+		// The breast as a whole takes only the dent a body makes now. The
+		// coupling moves the frame by its target from where the frame is,
+		// every step. The held dent lets go at the dent's way back (Spring
+		// back: 180 ms at 1 Hz); as the target, once the frame has taken the
+		// breast out of the body, it would push it on, step after step, 2 to
+		// 6 times as far as the body went in (more at a higher frame rate),
+		// then let it fall back into the body: a breast shaking without end
+		// against a body standing still. A point the body no longer reaches
+		// now (its need held only) pushes nothing; a fine imprint, by the
+		// fine level's share now.
+		double heldFine = 0.0;
+		double liveFine = 0.0;
+		for (int q = 0; q < nfs && q < needF.Length && q < needR.Length; q++)
+		{
+			heldFine += needF[q];
+			liveFine += needR[q];
+		}
+		float liveShareFine = (heldFine > 0.0) ? ((float)Math.Min(1.0, liveFine / heldFine)) : 1f;
 		if (gripAny)
 		{
 			for (int num49 = 0; num49 < ns; num49++)
@@ -3340,13 +3381,22 @@ internal sealed class SbContactSoft
 					num52 = num56;
 				}
 			}
+			float liveShare = ((needC[num51] > 0f) ? Math.Min(1f, needLiveC[num51] / needC[num51]) : liveShareFine);
+			// A hand's grip is its own pull (GripStep), whole.
+			SbV3 gripHere = (gripAny && num51 < gripS.Length) ? gripS[num51] : default(SbV3);
+			if (!(gripHere.Sqr > 0f))
+			{
+				num52 *= liveShare;
+			}
 			coupleW[num51] = num52;
 			if (num52 > 0f)
 			{
 				num50++;
 			}
-			coupleD[num51] = ((num52 > 0f) ? (D[num51] + ((num51 < push.Length) ? push[num51] : default(SbV3)) - ((flag3 && num51 < slA.Length && slA[num51]) ? slC[num51] : default(SbV3))) : default(SbV3));
+			coupleD[num51] = ((num52 > 0f) ? ((D[num51] - gripHere + ((num51 < push.Length) ? push[num51] : default(SbV3)) - ((flag3 && num51 < slA.Length && slA[num51]) ? slC[num51] : default(SbV3))) * liveShare + gripHere) : default(SbV3));
 		}
+		SubMs[5] = Ms(timestamp5);
+		long subAt = Stopwatch.GetTimestamp();
 		tPreOk = true;
 		if (tDPre.Length != ns)
 		{
@@ -3373,14 +3423,18 @@ internal sealed class SbContactSoft
 		}
 		if (Cp.ReboundHz > 0f && num2 > 0f)
 		{
-			float w2 = (float)Math.PI * 2f * Cp.ReboundHz;
+			// Contact > Spring back and Bounce: the dent's rebound rate and
+			// damping (their standards keep the breast's own).
+			float w2 = (float)Math.PI * 2f * Cp.ReboundHz / SbMain.SpringBackTime;
+			float zeta = SbMain.BounceZeta(Cp.ReboundZeta);
+			SpringK rk = SpringPrep(w2, zeta, num2);
 			bool flag4 = false;
 			for (int num58 = 0; num58 < ns; num58++)
 			{
 				SbV3 sbV = D[num58];
 				SbV3 y = rbY[num58];
 				SbV3 v = rbV[num58];
-				if ((sbV.Sqr > 0f || y.Sqr > 0f || v.Sqr > 0f) && Rebound(ref y, ref v, sbV, rbX[num58], w2, Cp.ReboundZeta, num2))
+				if ((sbV.Sqr > 0f || y.Sqr > 0f || v.Sqr > 0f) && Rebound(ref y, ref v, sbV, rbX[num58], ref rk, num2))
 				{
 					flag4 = true;
 				}
@@ -3399,14 +3453,27 @@ internal sealed class SbContactSoft
 			}
 		}
 		PullActive = flag2;
+		SubMs[6] = Ms(subAt);
+		subAt = Stopwatch.GetTimestamp();
+		if (Rec)
+		{
+			RecordPush(ref recA, push, on);
+		}
 		if (RiseStep(push, on, sur, num, toW, num2, D, SN))
 		{
 			flag2 = true;
 		}
+		if (Rec)
+		{
+			RecordPush(ref recB, push, on);
+		}
+		SubMs[7] = Ms(subAt);
+		subAt = Stopwatch.GetTimestamp();
 		if (ObjectHold(S0, SN, D, have, push, on, num, toW, pullOk: true))
 		{
 			flag2 = true;
 		}
+		SubMs[8] = Ms(subAt);
 		Touching = num50;
 		MaxDispMm = num45;
 		StageMs[5] = Ms(timestamp5);
@@ -3466,6 +3533,7 @@ internal sealed class SbContactSoft
 			fcPrev = new float[ns];
 			rawD = new float[ns];
 			needC = new float[ns];
+			needLiveC = new float[ns];
 			rbY = new SbV3[ns];
 			rbV = new SbV3[ns];
 			rbX = new SbV3[ns];
@@ -3535,21 +3603,8 @@ internal sealed class SbContactSoft
 		}
 	}
 
-	internal float FarResponse(int j)
-	{
-		if (!farAny || j < 0 || j >= farR.Length)
-		{
-			return 0f;
-		}
-		return farR[j];
-	}
-
 	private bool RiseStep(SbV3[] push, bool[] on, SbSurfaceSet sur, float mm, float toW, float dt, SbV3[] D, SbV3[] SN)
 	{
-		vHost = false;
-		FarVolumeMm3 = 0f;
-		PushedMm3 = 0f;
-		farAny = false;
 		if (!uNow && !riseAny)
 		{
 			return false;
@@ -3563,7 +3618,9 @@ internal sealed class SbContactSoft
 		float riseFingerMm = Cp.RiseFingerMm;
 		float riseHz = Cp.RiseHz;
 		float zeta = Cp.RiseZeta;
-		float back = 1f;
+		// Touch > Bulge: the share of the pushed-in volume that comes up
+		// around the dent.
+		float back = Math.Max(0f, Cp.SqueezeOut);
 		float volumeWidthMm = Cp.VolumeWidthMm;
 		float volumeSmoothMm = Cp.VolumeSmoothMm;
 		float volumeMaxMm = VolumeMaxMm;
@@ -3630,7 +3687,27 @@ internal sealed class SbContactSoft
 					RefNormals(vX, SN, vXN);
 					if (num2 > ns)
 					{
-						RefPositions(vX, vXN, ns, num2);
+						// The first level off the coarse points alone, point by
+						// point on the team, as FirstLevel; the finer ones in
+						// order after it.
+						int nFirst = Math.Min(nfs, num2);
+						if (firstCoarse && par != null && nFirst > ns)
+						{
+							SbV3[] refP = vX;
+							SbV3[] refN = vXN;
+							SbContactPar.For(par, ns, nFirst, 256, delegate(int a0, int b0, int w)
+							{
+								rf.Positions(refP, refN, a0, b0);
+							});
+							if (num2 > nFirst)
+							{
+								RefPositions(vX, vXN, nFirst, num2);
+							}
+						}
+						else
+						{
+							RefPositions(vX, vXN, ns, num2);
+						}
 					}
 				}
 				vXp = vX;
@@ -3639,6 +3716,7 @@ internal sealed class SbContactSoft
 		SbV3[] array = vXp;
 		if (flag2)
 		{
+			bool moved = false;
 			for (int m = 0; m < num2; m++)
 			{
 				if (!fFree[m])
@@ -3654,6 +3732,14 @@ internal sealed class SbContactSoft
 				float num3 = (0f - SbV3.Dot(a, uN[m])) * mm;
 				rDep[m] = ((num3 > 0f) ? num3 : 0f);
 				vSd[m] = num3;
+				moved |= num3 != 0f || on[m];
+			}
+			if (!moved && !riseAny)
+			{
+				// A body is near, but no skin point is off its place and
+				// nothing is on its way back: no volume was pushed out, so
+				// there is none to come up anywhere.
+				return false;
 			}
 			if (flag)
 			{
@@ -3678,6 +3764,7 @@ internal sealed class SbContactSoft
 			actW[n] = false;
 			mxW[n] = 0f;
 		}
+		SpringK spring = SpringPrep(w0, zeta, dt);
 		SbContactPar.For(par, 0, num2, 128, delegate(int k0, int k1, int wk)
 		{
 			for (int num18 = k0; num18 < k1; num18++)
@@ -3692,15 +3779,7 @@ internal sealed class SbContactSoft
 				}
 				else if (dt > 0f && (num19 != 0f || num20 != 0f || num21 != 0f))
 				{
-					int num22 = Math.Max(1, (int)Math.Ceiling(w0 * dt / 0.4f));
-					float num23 = dt / (float)num22;
-					float num24 = w0 * w0;
-					float num25 = 2f * zeta * w0;
-					for (int num26 = 0; num26 < num22; num26++)
-					{
-						num20 += (num24 * (num21 - num19) - num25 * num20) * num23;
-						num19 += num20 * num23;
-					}
+					SpringApply(ref num19, ref num20, num21, ref spring);
 					if (Math.Abs(num19 - num21) < 0.001f && Math.Abs(num20) * dt < 0.001f)
 					{
 						num19 = num21;
@@ -3755,16 +3834,6 @@ internal sealed class SbContactSoft
 			{
 				num4 = mxW[num8];
 			}
-		}
-		if (vHost)
-		{
-			double num9 = 0.0;
-			for (int num10 = 0; num10 < num2; num10++)
-			{
-				num9 += (double)(vA[num10] * rY[num10]);
-			}
-			FarVolumeMm3 = (float)Math.Max(0.0, vDef - num9);
-			PushedMm3 = (float)vPos;
 		}
 		if (rf != null)
 		{
@@ -3891,9 +3960,8 @@ internal sealed class SbContactSoft
 			num16 = 1f;
 		}
 		bool flag2 = num16 > 0f && C != null;
-		bool flag3 = FarField && C != null;
 		float num17 = 0f;
-		if (flag2 || flag3)
+		if (flag2)
 		{
 			if (vP.Length != ns)
 			{
@@ -3954,50 +4022,21 @@ internal sealed class SbContactSoft
 				float num29 = ((CoarseLocal && fc[num28] > 0f) ? (LocalC * C[((long)num28 * (long)ns + num28) * 3] * fc[num28]) : 0f);
 				vP[num28] = (vP[num28] + num29) * cAreaNow[num28];
 			}
-			if (flag3)
+			SolidOut(vP, vO);
+			for (int num31 = 0; num31 < ns; num31++)
 			{
-				if (farR.Length != ns)
+				if (vO[num31] > num17)
 				{
-					farR = new float[ns];
-					farP = new float[ns];
-				}
-				Array.Copy(vP, farP, ns);
-				SolidOut(farP, farR);
-				for (int num30 = 0; num30 < ns; num30++)
-				{
-					if (farR[num30] > 0f)
-					{
-						farAny = true;
-						break;
-					}
+					num17 = vO[num31];
 				}
 			}
-			if (flag2)
+			if (!(num17 > 0f))
 			{
-				if (flag3)
-				{
-					Array.Copy(farR, vO, ns);
-				}
-				else
-				{
-					SolidOut(vP, vO);
-				}
-				for (int num31 = 0; num31 < ns; num31++)
-				{
-					if (vO[num31] > num17)
-					{
-						num17 = vO[num31];
-					}
-				}
-				if (!(num17 > 0f))
-				{
-					flag2 = false;
-				}
+				flag2 = false;
 			}
 		}
 		double num32 = 0.0;
 		double num33 = 0.0;
-		double num34 = 0.0;
 		double num35 = 0.0;
 		double num36 = 0.0;
 		double num37 = 0.0;
@@ -4039,12 +4078,17 @@ internal sealed class SbContactSoft
 				continue;
 			}
 			num32 += (double)(num39 * vSd[num38]);
-			if (vSd[num38] > 0f)
-			{
-				num34 += (double)(num39 * vSd[num38]);
-			}
 			float num44 = vDist[num38];
 			float num45 = ((num44 < float.MaxValue) ? ((float)Math.Exp((0f - num44) / Math.Max(1f, wMm))) : 0f);
+			// The flesh comes up around the touch, not all over the breast:
+			// the rise ends between RiseEndFrom and RiseEndTo widths from it.
+			// Its tail alone would lift the far side of the breast under a
+			// press on the near one.
+			if (num45 > 0f)
+			{
+				float ends = (num44 / Math.Max(1f, wMm) - RiseEndFrom) / (RiseEndTo - RiseEndFrom);
+				num45 *= ((ends <= 0f) ? 1f : ((ends >= 1f) ? 0f : (1f - ends * ends * (3f - 2f * ends))));
+			}
 			vLoc[num38] = num45;
 			vM[num38] = (flag2 ? (num40 / num17) : 0f);
 			num35 += (double)(num39 * num45);
@@ -4102,9 +4146,6 @@ internal sealed class SbContactSoft
 			vM[num55] = num56 * num56 * num57;
 			num33 += (double)(vA[num55] * vM[num55]);
 		}
-		vDef = num32;
-		vPos = num34;
-		vHost = true;
 		double num58 = Math.Max(1f, Cp.VolumeLocalMl) * 1000f;
 		double want = ((num32 > 0.0) ? (num58 * (1.0 - Math.Exp((double)(0f - back) * num32 / num58))) : 0.0);
 		if (vHitFresh && vHit.Length >= m)
@@ -4132,22 +4173,21 @@ internal sealed class SbContactSoft
 						}
 						else
 						{
+							// The body's face nearest to the point stands
+							// across b2 from it. Only a face the rise runs
+							// toward limits it: by the gap left across b2,
+							// to none once the point stands on the face.
+							// Coming up along a face or away from it takes
+							// the point off it, on the face or not.
 							SbV3 b2 = vCn[num86];
-							float num89 = SbV3.Dot(sbV2 - vCp[num86], b2) * mm;
-							if (num89 <= 0f)
+							float num90 = SbV3.Dot(uN[num86], b2);
+							if (num90 < 0f)
 							{
-								vCap[num86] = 0f;
-							}
-							else
-							{
-								float num90 = SbV3.Dot(uN[num86], b2);
-								if (num90 < 0f)
+								float num89 = SbV3.Dot(sbV2 - vCp[num86], b2) * mm;
+								float num91 = ((num89 > 0f) ? (num89 / Math.Max(0.15f, 0f - num90)) : 0f);
+								if (num91 < vCap[num86])
 								{
-									float num91 = num89 / Math.Max(0.15f, 0f - num90);
-									if (num91 < vCap[num86])
-									{
-										vCap[num86] = num91;
-									}
+									vCap[num86] = num91;
 								}
 							}
 						}
@@ -4506,8 +4546,13 @@ internal sealed class SbContactSoft
 		return 1;
 	}
 
+	/// <summary>passes of the ring average over x (tmp: scratch of the same
+	/// length, left with no meaning): each pass reads the last one's values
+	/// from one buffer and writes the other; the result ends in x.</summary>
 	private static void Blur(float[] x, float[] tmp, int n, int[] st, int[] li, int passes, SbContactPar par = null)
 	{
+		float[] src = x;
+		float[] dst = tmp;
 		Action<int, int, int> body2 = delegate(int k0, int k1, int w)
 		{
 			for (int m = k0; m < k1; m++)
@@ -4519,17 +4564,23 @@ internal sealed class SbContactSoft
 					int num4 = li[num3];
 					if (num4 < n)
 					{
-						num += x[num4];
+						num += src[num4];
 						num2++;
 					}
 				}
-				tmp[m] = ((num2 > 0) ? (0.5f * x[m] + 0.5f * num / (float)num2) : x[m]);
+				dst[m] = ((num2 > 0) ? (0.5f * src[m] + 0.5f * num / (float)num2) : src[m]);
 			}
 		};
 		for (int l = 0; l < passes; l++)
 		{
 			SbContactPar.For(par, 0, n, 128, body2);
-			Array.Copy(tmp, x, n);
+			float[] swap = src;
+			src = dst;
+			dst = swap;
+		}
+		if (src != x)
+		{
+			Array.Copy(src, x, n);
 		}
 	}
 
@@ -4577,7 +4628,7 @@ internal sealed class SbContactSoft
 		return (float)Math.Sqrt(d2) * 1.0001f + 1E-12f;
 	}
 
-	private static SbV3 ClosestOnTri(SbV3 p, SbV3 a, SbV3 b, SbV3 c)
+	internal static SbV3 ClosestOnTri(SbV3 p, SbV3 a, SbV3 b, SbV3 c)
 	{
 		SbV3 sbV = b - a;
 		SbV3 sbV2 = c - a;
@@ -5138,6 +5189,7 @@ internal sealed class SbContactSoft
 			int num7 = num6 * oSweep.Nx + num5;
 			float num8 = num2;
 			int num9 = -1;
+			float near = float.MaxValue;
 			float[] p2 = oSweep.P;
 			int j = oSweep.Start[num7];
 			for (int num10 = oSweep.Start[num7] + oSweep.Cnt[num7]; j < num10; j++)
@@ -5169,6 +5221,10 @@ internal sealed class SbContactSoft
 					{
 						num8 = num23;
 						num9 = num11;
+					}
+					if (num23 > num2 && num23 < near && num23 < oSweep.HR)
+					{
+						near = num23;
 					}
 				}
 			}
@@ -5206,7 +5262,29 @@ internal sealed class SbContactSoft
 			{
 				continue;
 			}
+			if (num24 >= 0 && num25 > num2 && num25 < near)
+			{
+				near = num25;
+			}
+			// Whose the object is (SbOwnSkin): the skin it lies nearest to.
+			// The line to the root runs from the point through the object
+			// only by the root's choice of line; an object lying under other
+			// skin - a bracelet on an arm across the top of the breast, near
+			// the chest - is that skin's, not the nipple's in front, and the
+			// point is not dragged through it. Partly the point's, it goes
+			// that share of the way.
 			float num38 = num8 - num2;
+			if (num38 < oSwTiny || (flag && num38 <= tOut))
+			{
+				continue;
+			}
+			float cover = ((near < num8) ? near : num8) - num2;
+			float own = ((Own != null) ? Own.Share(p.x + oSweep.A.x * cover, p.y + oSweep.A.y * cover, p.z + oSweep.A.z * cover, cover) : 1f);
+			if (!(own > 0f))
+			{
+				continue;
+			}
+			num38 *= own;
 			if (!(num38 < oSwTiny) && (!flag || !(num38 <= tOut)))
 			{
 				int num39 = oSweep.Tri[num9];
@@ -5329,7 +5407,6 @@ internal sealed class SbContactSoft
 			flag = oKeepOn[k];
 		}
 		objAny = flag;
-		ObjectPoints = 0;
 	}
 
 	private void ObjectReset()
@@ -5340,7 +5417,6 @@ internal sealed class SbContactSoft
 			Array.Clear(oKeepOn, 0, nf);
 		}
 		objAny = false;
-		ObjectPoints = 0;
 	}
 
 	private bool OwnFace(SbV3 nrmFace, SbV3 skinOut)
@@ -5350,7 +5426,6 @@ internal sealed class SbContactSoft
 
 	private void ObjectNeeds(bool[] have, float units, float mm, float toW)
 	{
-		ObjectPoints = 0;
 		ObjectMs = 0f;
 		SbSurfaceSet objects = Objects;
 		if (objects == null || objects.TriangleCount == 0)
@@ -5723,7 +5798,6 @@ internal sealed class SbContactSoft
 			}
 		}
 		objAny = flag;
-		ObjectPoints = num;
 		ObjectMs = Ms(timestamp);
 		int num3 = 0;
 		if (oSwN > 0)
@@ -6232,6 +6306,20 @@ internal sealed class SbContactSoft
 			return default(SbV3);
 		}
 		SbV3 sbV = HoldSides(obj, q, k, x, sr, far, lo, hi);
+		// The surface's share (SbSurfaceSnapshot.Shares): another character's
+		// soft breast gives way too, so this one goes only halfway out of its
+		// undented shape - both do, and they meet at their surfaces. Out in
+		// full, each would give way to the other's whole shape and a gap of
+		// both dents would stand between them.
+		int ht = oHintH[k];
+		if (sbV.Sqr > 0f && ht >= 0 && ht < obj.TriangleCount && ht < obj.TShare.Length)
+		{
+			float shr = obj.TShare[ht];
+			if (shr > 0f && shr < 1f)
+			{
+				sbV = sbV * shr;
+			}
+		}
 		if (!oSwRootOk || !(sbV.Sqr > 0f) || !(SbV3.Dot(x + sbV - oSwRoot2, oSwAxis) > 0f))
 		{
 			return sbV;
@@ -6353,8 +6441,14 @@ internal sealed class SbContactSoft
 		return (float)Math.Sqrt(num * num + num2 * num2 + num3 * num3);
 	}
 
+	/// <summary>The part's own skin as this solve meets it, when it keeps
+	/// one: a body lying under the skin is taken by the skin it lies
+	/// nearest to (SbSurfaceSet.LineNeed).</summary>
+	internal SbOwnSkin Own;
+
 	private void LineNeeds(SbV3[] S, SbV3[] SN, bool[] have, SbSurfaceSet sur, float units, float mm, float toW, float dt)
 	{
+		long subAt = Stopwatch.GetTimestamp();
 		for (int i = 0; i < nfs; i++)
 		{
 			needR[i] = 0f;
@@ -6384,6 +6478,8 @@ internal sealed class SbContactSoft
 				mF[l] = uN[l] * -1f;
 			}
 		}
+		SubMs[0] = Ms(subAt);
+		subAt = Stopwatch.GetTimestamp();
 		if (flag)
 		{
 			SbV3 lo = sur.Lo;
@@ -6398,7 +6494,7 @@ internal sealed class SbContactSoft
 					{
 						SbV3 p = uP[num8];
 						SbV3 n2 = uN[num8];
-						float dmax = Cp.Deep * ThickAt(num8) * toW;
+						float dmax = DeepShare * ThickAt(num8) * toW;
 						float num9 = sur.LineDepth(units);
 						float val = p.x - n2.x * num9;
 						float val2 = p.y - n2.y * num9;
@@ -6406,7 +6502,7 @@ internal sealed class SbContactSoft
 						float val4 = p.x + n2.x * upW;
 						float val5 = p.y + n2.y * upW;
 						float val6 = p.z + n2.z * upW;
-						if (!(Math.Max(val, val4) < lo.x) && !(Math.Min(val, val4) > hi.x) && !(Math.Max(val2, val5) < lo.y) && !(Math.Min(val2, val5) > hi.y) && !(Math.Max(val3, val6) < lo.z) && !(Math.Min(val3, val6) > hi.z) && sur.LineNeed(p, n2, dmax, units, FaceZero, FaceFull, out var need, out var _, query))
+						if (!(Math.Max(val, val4) < lo.x) && !(Math.Min(val, val4) > hi.x) && !(Math.Max(val2, val5) < lo.y) && !(Math.Min(val2, val5) > hi.y) && !(Math.Max(val3, val6) < lo.z) && !(Math.Min(val3, val6) > hi.z) && sur.LineNeed(p, n2, dmax, units, FaceZero, FaceFull, out var need, out var _, query, Own))
 						{
 							needR[num8] = need * mm * fFade[num8];
 						}
@@ -6414,10 +6510,14 @@ internal sealed class SbContactSoft
 				}
 			});
 		}
+		SubMs[1] = Ms(subAt);
+		subAt = Stopwatch.GetTimestamp();
 		if (uNow)
 		{
 			ObjectNeeds(have, units, mm, toW);
 		}
+		SubMs[2] = Ms(subAt);
+		subAt = Stopwatch.GetTimestamp();
 		bool flag2 = false;
 		for (int m = 0; m < nfs; m++)
 		{
@@ -6479,9 +6579,11 @@ internal sealed class SbContactSoft
 		{
 			Array.Copy(src, needR, nfs);
 		}
+		SubMs[3] = Ms(subAt);
+		subAt = Stopwatch.GetTimestamp();
 		ObjectMerge();
 		float up = 1f;
-		float down = Rate(Cp.FineDownMs, dt);
+		float down = Rate(Cp.FineDownMs * SbMain.SpringBackTime, dt);
 		bool flag3 = false;
 		for (int num = 0; num < nfs; num++)
 		{
@@ -6491,14 +6593,15 @@ internal sealed class SbContactSoft
 		}
 		ObjectKeepDirs();
 		needsLeft = flag3;
+		SubMs[4] = Ms(subAt);
 	}
 
-	private void DepthNeed(SbV3[] S, bool[] have, SbSurfaceSet sur, float mm, float toW, float dt)
+	private void DepthNeed(SbV3[] S, SbV3[] SN, bool[] have, SbSurfaceSet sur, float mm, float toW, float dt)
 	{
 		bool on = sur != null && sur.TriangleCount > 0;
 		float reach = DepthReachMm * toW;
 		float up = 1f;
-		float down = Rate(Cp.NeedDownMs, dt);
+		float down = Rate(Cp.NeedDownMs * SbMain.SpringBackTime, dt);
 		int nc = (Colliders ? colN : 0);
 		float[] cr = colRows;
 		if (nc > 0)
@@ -6572,9 +6675,16 @@ internal sealed class SbContactSoft
 				}
 				if (on && flag2 && free[num19] && have[num19] && sur.NearCells(S[num19], reach))
 				{
-					if (sur.Closest(S[num19], reach, hintC[num19], out var num22, out var _, out var _, out var num23, query))
+					if (sur.Closest(S[num19], reach, hintC[num19], out var num22, out var _, out var nearN, out var num23, query))
 					{
 						hintC[num19] = num23;
+						// Past the middle of a hand or a finger the nearest
+						// face is its back; the dent goes in along the skin,
+						// out of the body through the face it went in by.
+						if (num22 < 0f && !SbLowerTissue.FacesSkin(nearN, SN[num19]) && sur.ClosestFacing(S[num19], reach, SN[num19], out var gapIn, out var _, out var _, out var _, query) && gapIn < num22)
+						{
+							num22 = gapIn;
+						}
 						if (num22 < 0f)
 						{
 							num20 = (0f - num22) * mm;
@@ -6605,7 +6715,10 @@ internal sealed class SbContactSoft
 						}
 					}
 				}
-				rawD[num19] = num20;
+				// No deeper than the line rows take the skin under a
+				// body (DeepShare of the flesh): past it the body stands
+				// in the skin, a hand's capsule or an arm's as its mesh.
+				rawD[num19] = (num20 > 0f) ? SbSurfaceSet.Sat(num20, DeepShare * thickMm[num19]) : num20;
 			}
 		});
 		ObjectCoarse();
@@ -6643,9 +6756,60 @@ internal sealed class SbContactSoft
 					num12 = num17;
 				}
 			}
+			needLiveC[k] = num12;
 			float num18 = Follow(needC[k], num12, up, down);
 			needC[k] = ((num18 < 0.001f) ? 0f : num18);
 		}
+	}
+
+	/// <summary>
+	/// A beside row's gap, held to what its point may still give. The row
+	/// takes the point no deeper along its line than the line's own limit
+	/// (DeepShare of the flesh under it, as the line's need) and slides it
+	/// along the skin no further than SlipMm. A body that stands deeper
+	/// than that is left standing in the skin: the row asks for no more,
+	/// and for less than nothing where the point is already past a limit,
+	/// so the point comes back to it at the row's own pace.
+	/// k = the fine point, x = where it stands, dir = the row's direction,
+	/// gap = the row's gap along dir (mm).
+	/// </summary>
+	private float BesideRoom(int k, SbV3 x, SbV3 dir, float gap, float mm)
+	{
+		float num = DhatMm - gap;
+		if (!(num > 0f))
+		{
+			return gap;
+		}
+		SbV3 sbV = mF[k];
+		float num2 = SbV3.Dot(dir, sbV);
+		float num3 = float.MaxValue;
+		if (num2 > 0.001f)
+		{
+			float num4 = SbV3.Dot(x - uP[k], sbV) * mm;
+			num3 = (DeepShare * ThickAt(k) * fFade[k] - num4) / num2;
+		}
+		SbV3 sbV2 = dir - sbV * num2;
+		float num5 = (float)Math.Sqrt(sbV2.Sqr);
+		if (num5 > 0.001f)
+		{
+			// The slide so far (the fine dent across the line) and how much
+			// further along the row's own sideways direction keeps it
+			// within SlipMm.
+			SbV3 sbV3 = d0[k];
+			sbV3 -= sbV * SbV3.Dot(sbV3, sbV);
+			float num6 = SbV3.Dot(sbV3, sbV2) / num5;
+			float num7 = num6 * num6 - sbV3.Sqr + SlipMm * SlipMm;
+			float num8 = ((num7 >= 0f) ? ((float)Math.Sqrt(num7) - num6) : ((num6 < 0f) ? (0f - num6) : (SlipMm - (float)Math.Sqrt(sbV3.Sqr)))) / num5;
+			if (num8 < num3)
+			{
+				num3 = num8;
+			}
+		}
+		if (!(num > num3))
+		{
+			return gap;
+		}
+		return DhatMm - num3;
 	}
 
 	private static bool OutOfBreast(ref SbV3 d, SbV3 n)
@@ -7483,6 +7647,9 @@ internal sealed class SbContactSoft
 		}
 		vHitFresh = surOn && FineBeside;
 		int b = num5;
+		// Cp.DirBlend is the turn a 60th of a second takes; a frame takes
+		// its share of the game's time, the same at any frame rate.
+		float dirBlend = (Cp.DirBlend >= 1f) ? 1f : (1f - (float)Math.Pow(1f - Cp.DirBlend, Math.Max(0f, dtNow) * 60f));
 		SbContactPar.For(par, 0, b, 32, delegate(int a0, int b0, int w)
 		{
 			SbSurfaceSet.Query qr = qs[w];
@@ -7512,7 +7679,7 @@ internal sealed class SbContactSoft
 					}
 					if (flag5 && F[num56] > 0f && SbV3.Dot(normal, Fm[num56]) > 0f)
 					{
-						SbV3 sbV5 = Fm[num56] + (normal - Fm[num56]) * Cp.DirBlend;
+						SbV3 sbV5 = Fm[num56] + (normal - Fm[num56]) * dirBlend;
 						float num61 = (float)Math.Sqrt(sbV5.Sqr);
 						sbV5 = ((num61 > 1E-06f) ? (sbV5 * (1f / num61)) : normal);
 						if (OutOfBreast(ref sbV5, fN[num55]))
@@ -7532,6 +7699,10 @@ internal sealed class SbContactSoft
 							flag4 = true;
 						}
 					}
+				}
+				if (flag4)
+				{
+					num57 = BesideRoom(num55, sbV2, sbV3, num57, mm);
 				}
 				bGap[num55] = (flag4 ? num57 : float.MaxValue);
 				bDir[num55] = sbV3;
@@ -7793,6 +7964,78 @@ internal sealed class SbContactSoft
 		return result;
 	}
 
+	/// <summary>
+	/// What the solver holds after a solve, for the record
+	/// (SbVolume.SoftRecordFrame): its counts, each coarse point's need
+	/// held and read, and each fine point's two forces, its need held and
+	/// read, whether the fine level looked at it, its two rows' gaps and
+	/// whether they stood, the body's triangle it lies nearest to, its line
+	/// (point and normal), its dent before the way back and its rows'
+	/// directions; then, per fine point, the flesh's rise beside the touch
+	/// (where it is, where it goes, its limit) and the push before that
+	/// rise and after it (RecordPush).
+	/// </summary>
+	internal void RecordState(BinaryWriter w)
+	{
+		w.Write(ns);
+		w.Write(nf);
+		w.Write(nfs);
+		for (int i = 0; i < ns; i++)
+		{
+			w.Write((i < needC.Length) ? needC[i] : 0f);
+			w.Write((i < needLiveC.Length) ? needLiveC[i] : 0f);
+		}
+		for (int j = 0; j < nf; j++)
+		{
+			int num = nf + j;
+			w.Write((j < F.Length) ? F[j] : 0f);
+			w.Write((num < F.Length) ? F[num] : 0f);
+			w.Write((j < needF.Length) ? needF[j] : 0f);
+			w.Write((j < needR.Length) ? needR[j] : 0f);
+			w.Write(j < cFlag.Length && cFlag[j]);
+			w.Write((j < aGap.Length) ? aGap[j] : 0f);
+			w.Write((j < bGap.Length) ? bGap[j] : 0f);
+			w.Write(j < isAct.Length && isAct[j]);
+			w.Write(num < isAct.Length && isAct[num]);
+			w.Write((j < hint.Length) ? hint[j] : (-1));
+			Record3(w, uP, j);
+			Record3(w, uN, j);
+			Record3(w, d1, j);
+			Record3(w, Fm, j);
+			Record3(w, Fm, num);
+		}
+		for (int k = 0; k < nf; k++)
+		{
+			w.Write((k < rY.Length) ? rY[k] : 0f);
+			w.Write((k < rTgt.Length) ? rTgt[k] : 0f);
+			w.Write((k < rLim.Length) ? rLim[k] : 0f);
+			Record3(w, recA, k);
+			Record3(w, recB, k);
+		}
+	}
+
+	/// <summary>The push as a stage of the solve left it, kept for the
+	/// record (Rec).</summary>
+	private void RecordPush(ref SbV3[] to, SbV3[] push, bool[] on)
+	{
+		if (to.Length != nf)
+		{
+			to = new SbV3[nf];
+		}
+		for (int i = 0; i < nf; i++)
+		{
+			to[i] = ((i < push.Length && on[i]) ? push[i] : default(SbV3));
+		}
+	}
+
+	private static void Record3(BinaryWriter w, SbV3[] a, int i)
+	{
+		SbV3 sbV = ((i < a.Length) ? a[i] : default(SbV3));
+		w.Write(sbV.x);
+		w.Write(sbV.y);
+		w.Write(sbV.z);
+	}
+
 	private void CouplingRow(int a)
 	{
 		int num = act[a];
@@ -7843,9 +8086,10 @@ internal sealed class SbContactSoft
 		}
 		float au = ((OutUpMs > 0f) ? (1f - (float)Math.Exp((0f - dtNow) * 1000f / OutUpMs)) : 1f);
 		float ad = ((OutDownMs > 0f) ? (1f - (float)Math.Exp((0f - dtNow) * 1000f / OutDownMs)) : 1f);
-		float rw = (float)Math.PI * 2f * Cp.ReboundHz;
+		float rw = (float)Math.PI * 2f * Cp.ReboundHz / SbMain.SpringBackTime;
 		float rz = Math.Max(Cp.ReboundZeta, 1f);
 		float rdt = dtNow;
+		SpringK rk2 = SpringPrep(rw, rz, rdt);
 		for (int i = 0; i < maxW.Length; i++)
 		{
 			maxW[i] = 0f;
@@ -7864,7 +8108,7 @@ internal sealed class SbContactSoft
 					SbV3 v = o2[l];
 					if (rdt > 0f && (sbV2.Sqr > 0f || y.Sqr > 0f || v.Sqr > 0f))
 					{
-						if (Rebound(ref y, ref v, sbV2, fPrevF[l], rw, rz, rdt))
+						if (Rebound(ref y, ref v, sbV2, fPrevF[l], ref rk2, rdt))
 						{
 							movW[w] = true;
 						}
@@ -7922,26 +8166,145 @@ internal sealed class SbContactSoft
 		return flag;
 	}
 
-	private static bool Rebound(ref SbV3 y, ref SbV3 v, SbV3 x, SbV3 xPrev, float w, float z, float dt)
+	/// <summary>The terms of a damped spring's exact step that depend only
+	/// on w, zeta and dt (SpringPrep), computed once for a loop of points.</summary>
+	private struct SpringK
 	{
-		if ((x.Sqr >= y.Sqr && x.Sqr > xPrev.Sqr * 1.0001f + 1E-12f) || x.Sqr >= y.Sqr * 1.0001f + 1E-12f)
+		internal bool On;
+
+		internal int Kind;
+
+		internal float W;
+
+		internal float ZW;
+
+		internal double WD;
+
+		internal double WW;
+
+		internal double E;
+
+		internal double C;
+
+		internal double SN;
+
+		internal double R1;
+
+		internal double R2;
+
+		internal double R12;
+
+		internal double E1;
+
+		internal double E2;
+
+		internal float Dt;
+	}
+
+	private static SpringK SpringPrep(float w, float zeta, float dt)
+	{
+		SpringK result = default(SpringK);
+		if (!(dt > 0f) || !(w > 0f))
+		{
+			return result;
+		}
+		result.On = true;
+		result.W = w;
+		result.Dt = dt;
+		if (zeta < 0.999f)
+		{
+			result.Kind = 0;
+			result.WD = w * Math.Sqrt(1.0 - zeta * zeta);
+			result.E = Math.Exp(-zeta * w * dt);
+			result.C = Math.Cos(result.WD * dt);
+			result.SN = Math.Sin(result.WD * dt);
+			result.ZW = zeta * w;
+			result.WW = (double)w * w;
+		}
+		else if (zeta <= 1.001f)
+		{
+			result.Kind = 1;
+			result.E = Math.Exp(-w * dt);
+		}
+		else
+		{
+			result.Kind = 2;
+			double sq = Math.Sqrt((double)zeta * zeta - 1.0);
+			result.R1 = -w * (zeta - sq);
+			result.R2 = -w * (zeta + sq);
+			result.R12 = result.R1 - result.R2;
+			result.E1 = Math.Exp(result.R1 * dt);
+			result.E2 = Math.Exp(result.R2 * dt);
+		}
+		return result;
+	}
+
+	/// <summary>A damped spring's exact course toward tgt over dt from (x,
+	/// v): x'' + 2 zeta w x' + w^2 (x - tgt) = 0, the same at any frame
+	/// rate and with no ringing of its own (k from SpringPrep).</summary>
+	private static void SpringApply(ref float x, ref float v, float tgt, ref SpringK k)
+	{
+		if (!k.On)
+		{
+			return;
+		}
+		double y = x - tgt;
+		double u = v;
+		if (k.Kind == 0)
+		{
+			double y1 = k.E * (y * k.C + (u + k.ZW * y) / k.WD * k.SN);
+			double u1 = k.E * (u * k.C - (k.ZW * u + k.WW * y) / k.WD * k.SN);
+			y = y1;
+			u = u1;
+		}
+		else if (k.Kind == 1)
+		{
+			double kk = u + k.W * y;
+			double y1 = k.E * (y + kk * k.Dt);
+			double u1 = k.E * (u - k.W * kk * k.Dt);
+			y = y1;
+			u = u1;
+		}
+		else
+		{
+			double a = (u - k.R2 * y) / k.R12;
+			double b = y - a;
+			y = a * k.E1 + b * k.E2;
+			u = a * k.R1 * k.E1 + b * k.R2 * k.E2;
+		}
+		x = (float)(y + tgt);
+		v = (float)u;
+	}
+
+	/// <summary>A dent's way back toward x (the dent asked now) on the
+	/// spring k (SpringPrep: Spring back's rate, Bounce's damping), exact
+	/// per axis - the same course at any frame rate. A dent asked deeper
+	/// than it stands takes it at once, and so does one asked while the
+	/// skin stands on the other side of its rest (swung out past it after a
+	/// release, over 120 degrees from the ask): a body is there, and on the
+	/// spring the skin would stand in it for the frames the spring takes to
+	/// come round. A slide that only turns along the skin keeps the
+	/// spring.</summary>
+	private static bool Rebound(ref SbV3 y, ref SbV3 v, SbV3 x, SbV3 xPrev, ref SpringK k, float dt)
+	{
+		float side = SbV3.Dot(y, x);
+		if ((x.Sqr >= y.Sqr && x.Sqr > xPrev.Sqr * 1.0001f + 1E-12f) || x.Sqr >= y.Sqr * 1.0001f + 1E-12f || (x.Sqr > 1E-12f && side < 0f && side * side > 0.25f * y.Sqr * x.Sqr))
 		{
 			y = x;
 			v = default(SbV3);
 			return false;
 		}
-		int num = Math.Max(1, (int)Math.Ceiling(w * dt / 0.4f));
-		float num2 = dt / (float)num;
-		float num3 = w * w;
-		float num4 = 2f * z * w;
-		for (int i = 0; i < num; i++)
-		{
-			float num5 = num3 * (x.x - y.x) - num4 * v.x;
-			float num6 = num3 * (x.y - y.y) - num4 * v.y;
-			float num7 = num3 * (x.z - y.z) - num4 * v.z;
-			v = new SbV3(v.x + num5 * num2, v.y + num6 * num2, v.z + num7 * num2);
-			y = new SbV3(y.x + v.x * num2, y.y + v.y * num2, y.z + v.z * num2);
-		}
+		float yx = y.x;
+		float yy = y.y;
+		float yz = y.z;
+		float vx = v.x;
+		float vy = v.y;
+		float vz = v.z;
+		SpringApply(ref yx, ref vx, x.x, ref k);
+		SpringApply(ref yy, ref vy, x.y, ref k);
+		SpringApply(ref yz, ref vz, x.z, ref k);
+		y = new SbV3(yx, yy, yz);
+		v = new SbV3(vx, vy, vz);
 		if ((y - x).Sqr < 1E-10f * (1f + x.Sqr) && v.Sqr * dt * dt < 1E-10f * (1f + x.Sqr))
 		{
 			y = x;
@@ -8084,6 +8447,7 @@ internal sealed class SbContactSoft
 			fc[i] = 0f;
 			fcPrev[i] = 0f;
 			needC[i] = 0f;
+			needLiveC[i] = 0f;
 			hintC[i] = -1;
 		}
 		for (int j = 0; j < F.Length; j++)
@@ -8135,24 +8499,5 @@ internal sealed class SbContactSoft
 		}
 		riseAny = false;
 		ObjectReset();
-	}
-
-	internal SbV3 CoupleWant(int j, out float weight)
-	{
-		weight = ((j >= 0 && j < coupleW.Length) ? coupleW[j] : 0f);
-		if (!(weight > 0f))
-		{
-			return default(SbV3);
-		}
-		return coupleD[j];
-	}
-
-	internal SbV3 CoupleGrip(int j)
-	{
-		if (!gripAny || j < 0 || j >= coupleW.Length || j >= gripS.Length || !(coupleW[j] > 0f))
-		{
-			return default(SbV3);
-		}
-		return gripS[j];
 	}
 }

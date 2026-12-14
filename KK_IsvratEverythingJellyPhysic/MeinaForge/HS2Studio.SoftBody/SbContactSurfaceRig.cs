@@ -19,6 +19,49 @@ internal sealed class SbContactSurfaceRig
 		internal int At = -1;
 
 		internal float[] LimbCap = new float[5];
+
+		/// <summary>The body as drawn: per rig vertex, this frame's and the
+		/// last frame's displacement of its mesh vertex by this plugin (mesh
+		/// space, x y z) - a breast dented by the contact, a lattice's flesh.
+		/// Without it a surface would be the undented body, so two characters'
+		/// breasts pressed together would each give way to the other's full
+		/// shape and a gap of both dents would stand between them.</summary>
+		internal float[] D = new float[0];
+
+		internal float[] Dp = new float[0];
+
+		internal bool HasD;
+
+		/// <summary>This body's breasts give way (Contact and their Soft
+		/// contact on): another body goes only halfway out of them, and
+		/// sees them undented (SbSurfaceSnapshot.Shares, SbSurfaceSet.Skin).</summary>
+		internal bool BreastSoft;
+
+		/// <summary>Takes another frame's values into this one's own rows (a
+		/// job's copy: SbCapsuleSnapshot.CopyFrom).</summary>
+		internal void CopyFrom(Frame s)
+		{
+			Rig = s.Rig;
+			InvDt = s.InvDt;
+			At = s.At;
+			HasD = s.HasD;
+			BreastSoft = s.BreastSoft;
+			M = Rows(M, s.M);
+			Mp = Rows(Mp, s.Mp);
+			D = Rows(D, s.D);
+			Dp = Rows(Dp, s.Dp);
+			LimbCap = Rows(LimbCap, s.LimbCap);
+		}
+
+		private static float[] Rows(float[] mine, float[] from)
+		{
+			if (mine.Length != from.Length)
+			{
+				mine = new float[from.Length];
+			}
+			Array.Copy(from, mine, from.Length);
+			return mine;
+		}
 	}
 
 	internal Mesh Mesh;
@@ -62,6 +105,10 @@ internal sealed class SbContactSurfaceRig
 
 	internal static float ThickSmoothSec = 1f;
 
+	/// <summary>The limb measure's clock (MeasureLimbs): game time, so a
+	/// recording measures and eases the limbs as live play does.</summary>
+	private float limbClock;
+
 	private float limbAt = -1f;
 
 	private float limbSmoothAt = -1f;
@@ -94,7 +141,7 @@ internal sealed class SbContactSurfaceRig
 		SkinnedMeshRenderer skinnedMeshRenderer = SbGame.BodyRenderer(c.ChaControl);
 		SbOriginalMeshData sbOriginalMeshData = ((skinnedMeshRenderer != null) ? SbSoft.GetOriginal(skinnedMeshRenderer) : null);
 		Mesh mesh = ((sbOriginalMeshData != null && sbOriginalMeshData.SharedOriginalRef != null) ? sbOriginalMeshData.SharedOriginalRef : ((skinnedMeshRenderer != null) ? skinnedMeshRenderer.sharedMesh : null));
-		Transform[] array = ((skinnedMeshRenderer != null) ? skinnedMeshRenderer.bones : null);
+		Transform[] array = SbGame.BonesNow(skinnedMeshRenderer);
 		if (rigs.TryGetValue(c, out var value) && value != null && skinnedMeshRenderer != null && !value.Stale && (object)value.Renderer == skinnedMeshRenderer && value.Orig == sbOriginalMeshData && value.Mesh == mesh && value.BoneCount == array.Length && value.SameBones(array))
 		{
 			return value;
@@ -394,6 +441,7 @@ internal sealed class SbContactSurfaceRig
 			body.Bw[4 * num15 + 3] = boneWeight2.weight3;
 		}
 		body.Tri = list.ToArray();
+		body.Src = list2.ToArray();
 		body.Index(num);
 		sbContactSurfaceRig.Bones = array;
 		sbContactSurfaceRig.BindPoses = array2;
@@ -673,10 +721,11 @@ internal sealed class SbContactSurfaceRig
 
 	private void MeasureLimbs(float[] M, float dt)
 	{
-		float realtimeSinceStartup = Time.realtimeSinceStartup;
-		if (limbAt < 0f || realtimeSinceStartup - limbAt >= ThickEverySec)
+		limbClock += Math.Max(0f, dt);
+		float now = limbClock;
+		if (limbAt < 0f || now - limbAt >= ThickEverySec)
 		{
-			limbAt = realtimeSinceStartup;
+			limbAt = now;
 			SbSurfaceBody body = Body;
 			for (int i = 1; i < 5; i++)
 			{
@@ -720,8 +769,8 @@ internal sealed class SbContactSurfaceRig
 				}
 			}
 		}
-		float num10 = ((limbSmoothAt < 0f) ? 0f : Math.Min(1f, Math.Max(0f, realtimeSinceStartup - limbSmoothAt)));
-		limbSmoothAt = realtimeSinceStartup;
+		float num10 = ((limbSmoothAt < 0f) ? 0f : Math.Min(1f, Math.Max(0f, now - limbSmoothAt)));
+		limbSmoothAt = now;
 		float num11 = 1f - (float)Math.Exp((0f - num10) / Math.Max(0.01f, ThickSmoothSec));
 		for (int l = 1; l < 5; l++)
 		{
@@ -787,12 +836,54 @@ internal sealed class SbContactSurfaceRig
 		{
 			Array.Copy(frame.M, frame.Mp, frame.M.Length);
 		}
+		// The body as drawn (Frame.D): the vertices this plugin last laid on
+		// the mesh, less the mesh's own.
+		int cnt = Body.Count;
+		int[] src = Body.Src;
+		Vector3[] cur = SbSoft.LastApplied(Renderer);
+		Vector3[] bas = (Orig != null) ? Orig.Vertices : null;
+		bool hasD = cur != null && bas != null && src != null && src.Length == cnt && cur.Length == bas.Length;
+		if (hasD)
+		{
+			if (frame.D.Length != 3 * cnt)
+			{
+				frame.D = new float[3 * cnt];
+				frame.Dp = new float[3 * cnt];
+			}
+			float[] d = frame.D;
+			for (int v = 0; v < cnt; v++)
+			{
+				int s = src[v];
+				if (s < 0 || s >= cur.Length)
+				{
+					d[3 * v] = (d[3 * v + 1] = (d[3 * v + 2] = 0f));
+					continue;
+				}
+				Vector3 e = cur[s] - bas[s];
+				d[3 * v] = e.x;
+				d[3 * v + 1] = e.y;
+				d[3 * v + 2] = e.z;
+			}
+			if (frame2.At == frameCount - 1 && frame2.HasD && frame2.D.Length == frame.D.Length)
+			{
+				Array.Copy(frame2.D, frame.Dp, frame.D.Length);
+			}
+			else
+			{
+				Array.Copy(frame.D, frame.Dp, frame.D.Length);
+			}
+		}
+		frame.HasD = hasD;
 		frame.Rig = this;
 		frame.At = frameCount;
-		frame.InvDt = ((dt > 1E-06f) ? (1f / dt) : 0f);
+		// The motion M - Mp (and D - Dp) is one frame's: by that frame's time,
+		// as the scene objects' (SbObjectScene.Capture) - not by the asking
+		// part's solve span, which takes in frames it skipped.
+		float frameDt = Time.deltaTime;
+		frame.InvDt = ((frameDt > 1E-06f) ? (1f / frameDt) : 0f);
 		try
 		{
-			MeasureLimbs(frame.M, dt);
+			MeasureLimbs(frame.M, frameDt);
 		}
 		catch (Exception e)
 		{
@@ -809,7 +900,12 @@ internal sealed class SbContactSurfaceRig
 	{
 		if (f != null && f.Rig != null)
 		{
-			set.Fill(f.Rig.Body, f.M, f.Mp, f.InvDt, new SbV3(lo.x, lo.y, lo.z), new SbV3(hi.x, hi.y, hi.z), share, 0.015f * SbUnits.U, lead, handBox);
+			int br = (int)SbContactPart.Breast;
+			if (!f.BreastSoft && share != null && br < share.Length && share[br] > 0f && share[br] < 1f)
+			{
+				share = SbSurfaceSnapshot.BreastOtherFirm;
+			}
+			set.Fill(f.Rig.Body, f.M, f.Mp, f.InvDt, new SbV3(lo.x, lo.y, lo.z), new SbV3(hi.x, hi.y, hi.z), share, 0.015f * SbUnits.U, lead, handBox, null, f.HasD ? f.D : null, f.HasD ? f.Dp : null);
 		}
 	}
 }

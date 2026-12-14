@@ -17,6 +17,11 @@ internal static class SbObjectScene
 	{
 		internal Renderer R;
 
+		/// <summary>The renderer's bones as SkinBounds read them this frame,
+		/// for Place right after it (each read of SkinnedMeshRenderer.bones
+		/// makes a new array).</summary>
+		internal Transform[] Bones;
+
 		internal Transform T;
 
 		internal SkinnedMeshRenderer Smr;
@@ -58,6 +63,10 @@ internal static class SbObjectScene
 		internal bool NearLast;
 
 		internal bool Flip;
+
+		/// <summary>An accessory of its character (under a ca_slot): never
+		/// presses that character's own flesh.</summary>
+		internal bool Acc;
 	}
 
 	private sealed class Data
@@ -103,6 +112,63 @@ internal static class SbObjectScene
 		internal Matrix4x4[] BindPoses;
 	}
 
+	/// <summary>One of the scene's DynamicBoneColliders as an object: its
+	/// capsule as a mesh in its own space, placed by its transform.</summary>
+	private sealed class Col
+	{
+		internal DynamicBoneCollider Db;
+
+		internal Transform T;
+
+		internal int Id;
+
+		internal SbObjectMesh Mesh;
+
+		internal int Owner;
+
+		internal bool OwnOk;
+
+		internal float[] M = new float[12];
+
+		internal float[] Mp = new float[12];
+
+		internal int Seen = -10;
+
+		internal bool Alive = true;
+	}
+
+	/// <summary>A capsule's shape - the cached capsule meshes' key.</summary>
+	private struct CapKey : IEquatable<CapKey>
+	{
+		private readonly float r;
+
+		private readonly Vector3 a;
+
+		private readonly Vector3 b;
+
+		internal CapKey(float radius, Vector3 c0, Vector3 c1)
+		{
+			r = radius;
+			a = c0;
+			b = c1;
+		}
+
+		public bool Equals(CapKey o)
+		{
+			return r == o.r && a.x == o.a.x && a.y == o.a.y && a.z == o.a.z && b.x == o.b.x && b.y == o.b.y && b.z == o.b.z;
+		}
+
+		public override bool Equals(object obj)
+		{
+			return obj is CapKey o && Equals(o);
+		}
+
+		public override int GetHashCode()
+		{
+			return r.GetHashCode() ^ (a.x.GetHashCode() * 3) ^ (a.y.GetHashCode() * 5) ^ (a.z.GetHashCode() * 7) ^ (b.x.GetHashCode() * 11) ^ (b.y.GetHashCode() * 13) ^ (b.z.GetHashCode() * 17);
+		}
+	}
+
 	internal static bool Effects = false;
 
 	internal static float ReachM = 0.25f;
@@ -111,7 +177,30 @@ internal static class SbObjectScene
 
 	internal static float LoadBudgetMs = 4f;
 
-	internal static int Stagger = 8;
+	/// <summary>How often a scene object not near any body last time is
+	/// looked at again, in seconds (StaggerNow spreads the objects over the
+	/// frames of that time, whatever the frame rate).</summary>
+	internal static float StaggerSec = 8f / 120f;
+
+	/// <summary>The frame time StaggerNow divides by, smoothed (a recorder's
+	/// own step while recording: SbClock.UnscaledDelta).</summary>
+	private static float staggerDt = 1f / 120f;
+
+	/// <summary>Every how many captures a far object is looked at: StaggerSec
+	/// over the time between two captures (frames: the frames since the last
+	/// one), at least 1. Counted in captures, not in the game's frames: a
+	/// lone character solved every 2nd frame captures on frames of one
+	/// parity only, and half of the objects would never have their turn.</summary>
+	private static int StaggerNow(int frames)
+	{
+		float d = SbClock.UnscaledDelta;
+		if (d > 0f && d < 1f)
+		{
+			staggerDt += (d - staggerDt) * 0.1f;
+		}
+		int n = (int)(StaggerSec / Math.Max(staggerDt * (float)frames, 1E-04f) + 0.5f);
+		return (n < 1) ? 1 : ((n > 64) ? 64 : n);
+	}
 
 	internal static int MaxBuilds = 2;
 
@@ -139,6 +228,29 @@ internal static class SbObjectScene
 
 	private static readonly Dictionary<int, Src> byId = new Dictionary<int, Src>();
 
+	/// <summary>A renderer a scan left out, and what it was then: a timed
+	/// scan leaves it out again while these stand, as it keeps an object it
+	/// took (the bodies, clothes and hair of every character are most of
+	/// the scene's renderers, each looked over part by part). A full scan
+	/// looks at every one again.</summary>
+	private struct Rej
+	{
+		internal Renderer R;
+
+		internal Mesh Mesh;
+
+		internal int Layer;
+
+		internal ShadowCastingMode Shadow;
+
+		internal int Mask;
+
+		/// <summary>0 left out, 1 its mesh unreadable, 2 its mesh too large.</summary>
+		internal int Why;
+	}
+
+	private static readonly Dictionary<int, Rej> rejected = new Dictionary<int, Rej>();
+
 	private static readonly Dictionary<long, Data> meshes = new Dictionary<long, Data>();
 
 	private static readonly List<Data> toRead = new List<Data>();
@@ -148,6 +260,12 @@ internal static class SbObjectScene
 	private static readonly HashSet<Transform> itemRoots = new HashSet<Transform>();
 
 	private static int frameAt = -1;
+
+	/// <summary>Captures that looked at the objects so far, and the frame of
+	/// the last one (StaggerNow).</summary>
+	private static int captureTick;
+
+	private static int captureFrame = -1;
 
 	private static int studioCount = -1;
 
@@ -177,6 +295,16 @@ internal static class SbObjectScene
 
 	private static bool studioLooked;
 
+	private static bool guideLooked;
+
+	/// <summary>The map's parts the camera hides while it looks through
+	/// them (Studio's CameraControl shield: lstMapVanish, each entry's
+	/// listRender). Hidden only for the view: they stay in the scene and
+	/// keep pressing the flesh (Capture), wherever the camera is.</summary>
+	private static readonly HashSet<Renderer> shielded = new HashSet<Renderer>();
+
+	private static Type guideType;
+
 	private static bool full;
 
 	private static readonly string[] EffectWords = new string[20]
@@ -186,6 +314,27 @@ internal static class SbObjectScene
 	};
 
 	private static float mergeUnits = 1f;
+
+	private static readonly List<Col> cols = new List<Col>();
+
+	private static readonly Dictionary<int, Col> colById = new Dictionary<int, Col>();
+
+	private static readonly Dictionary<CapKey, SbObjectMesh> capsules = new Dictionary<CapKey, SbObjectMesh>();
+
+	private static readonly List<DynamicBoneCollider> sceneCols = new List<DynamicBoneCollider>();
+
+	/// <summary>Counts up when the scene's own colliders (SceneColliders) change.</summary>
+	internal static int SceneColsVersion;
+
+	private static int sceneColsHash;
+
+	private static int sceneColsCount;
+
+	private static float nextColScan;
+
+	private static bool colDirty = true;
+
+	internal static int ListedCols;
 
 	internal static void Tick()
 	{
@@ -204,8 +353,14 @@ internal static class SbObjectScene
 	{
 		all.Clear();
 		byId.Clear();
+		rejected.Clear();
 		toRead.Clear();
 		itemRoots.Clear();
+		cols.Clear();
+		colById.Clear();
+		sceneCols.Clear();
+		colDirty = true;
+		SceneColsVersion++;
 		current = null;
 		dirty = true;
 		lock (meshes)
@@ -245,18 +400,7 @@ internal static class SbObjectScene
 		long timestamp = Stopwatch.GetTimestamp();
 		try
 		{
-			if (!hooked)
-			{
-				hooked = true;
-				SceneManager.sceneLoaded += delegate
-				{
-					dirty = true;
-				};
-				SceneManager.sceneUnloaded += delegate
-				{
-					dirty = true;
-				};
-			}
+			Hook();
 			reach.Clear();
 			float u = SbUnits.U;
 			float num = ReachM * u;
@@ -267,10 +411,26 @@ internal static class SbObjectScene
 				if (!(sbChara == null) && !(sbChara.ChaControl == null) && sbChara.ChaControl.gameObject.activeInHierarchy && SbGame.BodyShown(sbChara.ChaControl))
 				{
 					SbGroupSettings mune = sbChara.Mune;
-					if (SbContactMask.BreastOn(mune) && !(mune.ContactPar.Objects < 0.5f) && BreastBounds(sbChara, out var b))
+					if (mune == null || mune.ContactPar.Objects < 0.5f)
+					{
+						continue;
+					}
+					if (SbContactMask.BreastOn(mune) && BreastBounds(sbChara, out var b))
 					{
 						b.Expand(2f * num);
 						reach.Add(b);
+					}
+					// The butt, the thighs and the belly with their Soft contact:
+					// around the whole body.
+					if (sbChara.LowerSoftContact())
+					{
+						SkinnedMeshRenderer body = SbGame.BodyRenderer(sbChara.ChaControl);
+						if (body != null)
+						{
+							Bounds b2 = body.bounds;
+							b2.Expand(2f * num);
+							reach.Add(b2);
+						}
 					}
 				}
 			}
@@ -290,6 +450,9 @@ internal static class SbObjectScene
 			float deltaTime = Time.deltaTime;
 			float invDt = ((deltaTime > 1E-06f) ? (1f / deltaTime) : 0f);
 			int num3 = 0;
+			int stagger = StaggerNow((captureFrame < 0) ? 1 : Math.Max(1, Math.Min(8, frameCount - captureFrame)));
+			captureFrame = frameCount;
+			int tick = ++captureTick & 0xFFFFFFF;
 			for (int j = 0; j < all.Count; j++)
 			{
 				Src src = all[j];
@@ -302,11 +465,12 @@ internal static class SbObjectScene
 				{
 					Own(src);
 				}
-				if (!src.Item && !src.NearLast && (j + frameCount) % Stagger != 0)
+				if (!src.Item && !src.NearLast && (j + tick) % stagger != 0)
 				{
 					continue;
 				}
-				if (!src.R.enabled || !src.R.gameObject.activeInHierarchy)
+				bool hidden = !src.R.enabled;
+				if ((hidden && (src.Smr != null || !shielded.Contains(src.R))) || !src.R.gameObject.activeInHierarchy)
 				{
 					src.NearLast = false;
 					continue;
@@ -315,7 +479,7 @@ internal static class SbObjectScene
 				Bounds rb;
 				if (src.Smr == null)
 				{
-					rb = src.R.bounds;
+					rb = hidden ? MeshBounds(src) : src.R.bounds;
 				}
 				else if (!SkinBounds(src, d, out rb))
 				{
@@ -390,6 +554,67 @@ internal static class SbObjectScene
 						Copy(src.BM, ref item.M);
 						Copy(src.BMp, ref item.Mp);
 					}
+				}
+			}
+			// The colliders (ScanColliders), placed by their transforms.
+			for (int j = 0; j < cols.Count; j++)
+			{
+				Col col = cols[j];
+				DynamicBoneCollider db = col.Db;
+				if (db == null || col.T == null || col.Mesh == null)
+				{
+					col.Alive = false;
+					continue;
+				}
+				if (!db.enabled || !db.gameObject.activeInHierarchy)
+				{
+					col.Seen = -10;
+					continue;
+				}
+				Matrix4x4 cm = col.T.localToWorldMatrix;
+				Bounds cb = Box(cm, col.Mesh.Lo, col.Mesh.Hi);
+				bool cnear = false;
+				for (int k = 0; k < reach.Count && !cnear; k++)
+				{
+					cnear = reach[k].Intersects(cb);
+				}
+				if (!cnear)
+				{
+					col.Seen = -10;
+					continue;
+				}
+				bool chad = col.Seen == frameCount - 1;
+				col.Seen = frameCount;
+				float[] cmp = col.Mp;
+				col.Mp = col.M;
+				col.M = cmp;
+				Rows(cm, col.M, 0);
+				if (!chad)
+				{
+					Array.Copy(col.M, col.Mp, 12);
+				}
+				SbObjectFrame.Item citem = sbObjectFrame.Next();
+				citem.Owner = col.Owner;
+				citem.OwnOk = col.OwnOk;
+				citem.Id = col.Id;
+				citem.InvDt = invDt;
+				Vector3 cmin = cb.min;
+				Vector3 cmax = cb.max;
+				float cgrow = 0.005f * u;
+				citem.Lo = new SbV3(cmin.x - cgrow, cmin.y - cgrow, cmin.z - cgrow);
+				citem.Hi = new SbV3(cmax.x + cgrow, cmax.y + cgrow, cmax.z + cgrow);
+				citem.Mesh = col.Mesh;
+				citem.Body = null;
+				Copy(col.M, ref citem.M);
+				Copy(col.Mp, ref citem.Mp);
+				num3++;
+			}
+			if (cols.RemoveAll((Col c) => !c.Alive) > 0)
+			{
+				colById.Clear();
+				for (int j = 0; j < cols.Count; j++)
+				{
+					colById[cols[j].Id] = cols[j];
 				}
 			}
 			if (all.RemoveAll((Src s) => !s.Alive) > 0)
@@ -471,6 +696,7 @@ internal static class SbObjectScene
 	{
 		rb = default(Bounds);
 		Transform[] bones = s.Smr.bones;
+		s.Bones = bones;
 		if (d.State == 2 && d.Rigid != null)
 		{
 			if (d.OneBone < 0)
@@ -583,12 +809,14 @@ internal static class SbObjectScene
 
 	private static bool Place(Src s, Data d, int now)
 	{
+		Transform[] read = s.Bones;
+		s.Bones = null;
 		if (d.Rigid != null)
 		{
 			Matrix4x4 m;
 			if (s.Smr != null && d.OneBone >= 0)
 			{
-				Transform[] bones = s.Smr.bones;
+				Transform[] bones = read ?? s.Smr.bones;
 				if (bones == null || d.OneBone >= bones.Length || bones[d.OneBone] == null)
 				{
 					s.Seen = -10;
@@ -612,7 +840,7 @@ internal static class SbObjectScene
 			}
 			return true;
 		}
-		Transform[] array = ((s.Smr != null) ? s.Smr.bones : null);
+		Transform[] array = ((s.Smr != null) ? (read ?? s.Smr.bones) : null);
 		int num2 = ((d.BindPoses != null) ? d.BindPoses.Length : 0);
 		if (array == null || num2 == 0 || array.Length < num2)
 		{
@@ -721,11 +949,28 @@ internal static class SbObjectScene
 		return StudioObjects()?.Count ?? (-1);
 	}
 
-	private static void Rescan()
+	private static void Hook()
 	{
-		long timestamp = Stopwatch.GetTimestamp();
-		dirty = false;
-		nextScan = Time.unscaledTime + RescanSec;
+		if (!hooked)
+		{
+			hooked = true;
+			SceneManager.sceneLoaded += delegate
+			{
+				dirty = true;
+				colDirty = true;
+			};
+			SceneManager.sceneUnloaded += delegate
+			{
+				dirty = true;
+				colDirty = true;
+			};
+		}
+	}
+
+	/// <summary>The Studio items' roots (an object under one is an item's,
+	/// a character's own otherwise).</summary>
+	private static void ItemRoots()
+	{
 		itemRoots.Clear();
 		try
 		{
@@ -744,8 +989,21 @@ internal static class SbObjectScene
 		catch
 		{
 		}
+	}
+
+	private static void Rescan()
+	{
+		long timestamp = Stopwatch.GetTimestamp();
+		dirty = false;
+		nextScan = Time.unscaledTime + RescanSec;
+		if (full)
+		{
+			rejected.Clear();
+		}
+		ItemRoots();
 		Camera main = Camera.main;
 		int mask = ((main != null) ? main.cullingMask : (-1));
+		Shielded(main);
 		foreach (Src item in all)
 		{
 			item.Alive = false;
@@ -791,15 +1049,131 @@ internal static class SbObjectScene
 			meshes.Remove(item4);
 			toRead.Remove(data);
 		}
+		ScanColliders();
 		int count = all.Count;
-		if (count != Listed || unread != Unreadable || large != TooLarge)
+		if (count != Listed || unread != Unreadable || large != TooLarge || cols.Count != ListedCols)
 		{
-			SbMain.LogDetail("[SoftBody] contact objects: " + count + " drawn objects around" + ((unread > 0) ? (", " + unread + " with an unreadable mesh left out") : "") + ((large > 0) ? (", " + large + " larger than " + MaxVertices + " vertices left out") : ""));
+			SbMain.LogDetail("[SoftBody] contact objects: " + count + " drawn objects around" + ((cols.Count > 0) ? (", " + cols.Count + " colliders") : "") + ((unread > 0) ? (", " + unread + " with an unreadable mesh left out") : "") + ((large > 0) ? (", " + large + " larger than " + MaxVertices + " vertices left out") : ""));
 		}
 		Listed = count;
+		ListedCols = cols.Count;
 		Unreadable = unread;
 		TooLarge = large;
 		ScanMs = (float)((double)(Stopwatch.GetTimestamp() - timestamp) * 1000.0 / (double)Stopwatch.Frequency);
+	}
+
+	/// <summary>Lists the renderers the camera's shield turns off and on
+	/// (shielded): any component on the camera with a lstMapVanish of
+	/// entries with a listRender - Studio's CameraControl.</summary>
+	private static void Shielded(Camera cam)
+	{
+		shielded.Clear();
+		if (cam == null)
+		{
+			return;
+		}
+		try
+		{
+			MonoBehaviour[] parts = cam.GetComponents<MonoBehaviour>();
+			for (int i = 0; i < parts.Length; i++)
+			{
+				if (parts[i] == null)
+				{
+					continue;
+				}
+				FieldInfo field = parts[i].GetType().GetField("lstMapVanish", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+				IEnumerable list = ((field != null) ? (field.GetValue(parts[i]) as IEnumerable) : null);
+				if (list == null)
+				{
+					continue;
+				}
+				foreach (object entry in list)
+				{
+					FieldInfo lr = ((entry != null) ? entry.GetType().GetField("listRender", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) : null);
+					IEnumerable rs = ((lr != null) ? (lr.GetValue(entry) as IEnumerable) : null);
+					if (rs == null)
+					{
+						continue;
+					}
+					foreach (object o in rs)
+					{
+						Renderer r = o as Renderer;
+						if (r != null)
+						{
+							shielded.Add(r);
+						}
+					}
+				}
+			}
+		}
+		catch (Exception)
+		{
+			shielded.Clear();
+		}
+	}
+
+	/// <summary>A drawn object's world box from its mesh and transform, for
+	/// a renderer turned off (Renderer.bounds is the drawing's).</summary>
+	private static Bounds MeshBounds(Src src)
+	{
+		if (src.Mesh == null)
+		{
+			return src.R.bounds;
+		}
+		Bounds lb = src.Mesh.bounds;
+		Matrix4x4 m = src.T.localToWorldMatrix;
+		Vector3 c = m.MultiplyPoint3x4(lb.center);
+		Vector3 e = lb.extents;
+		Vector3 ax = m.MultiplyVector(new Vector3(e.x, 0f, 0f));
+		Vector3 ay = m.MultiplyVector(new Vector3(0f, e.y, 0f));
+		Vector3 az = m.MultiplyVector(new Vector3(0f, 0f, e.z));
+		Vector3 h = new Vector3(Math.Abs(ax.x) + Math.Abs(ay.x) + Math.Abs(az.x), Math.Abs(ax.y) + Math.Abs(ay.y) + Math.Abs(az.y), Math.Abs(ax.z) + Math.Abs(ay.z) + Math.Abs(az.z));
+		return new Bounds(c, h * 2f);
+	}
+
+	/// <summary>
+	/// Studio's own helpers, not the scene's objects: anything on a camera
+	/// (the camera's target mark, CameraControl's "CameraTarget", is drawn
+	/// at the camera's focus - often on a breast - while the camera is
+	/// moved, and hidden again; as an object it would push the flesh at
+	/// every touch of the game window) and the move / turn / scale handles of a
+	/// selected object (Studio.GuideObject).
+	/// </summary>
+	private static bool StudioHelper(Transform t)
+	{
+		if (!guideLooked)
+		{
+			guideLooked = true;
+			try
+			{
+				guideType = typeof(OCIItem).Assembly.GetType("Studio.GuideObject");
+			}
+			catch
+			{
+				guideType = null;
+			}
+		}
+		for (; t != null; t = t.parent)
+		{
+			if (t.GetComponent<Camera>() != null || (guideType != null && t.GetComponent(guideType) != null))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static void Reject(int id, Renderer r, Mesh mesh, int layer, ShadowCastingMode shadow, int mask, int why)
+	{
+		rejected[id] = new Rej
+		{
+			R = r,
+			Mesh = mesh,
+			Layer = layer,
+			Shadow = shadow,
+			Mask = mask,
+			Why = why
+		};
 	}
 
 	private static void Consider(Renderer r, SkinnedMeshRenderer smr, int mask, ref int unread, ref int large)
@@ -822,29 +1196,65 @@ internal static class SbObjectScene
 		}
 		else
 		{
-			if ((mask & (1 << gameObject.layer)) == 0 || r.shadowCastingMode == ShadowCastingMode.ShadowsOnly || gameObject.hideFlags != 0)
+			int layer = gameObject.layer;
+			ShadowCastingMode shadow = r.shadowCastingMode;
+			if (!full && rejected.TryGetValue(instanceID, out var rj) && rj.R == r && rj.Mesh == mesh && rj.Layer == layer && rj.Shadow == shadow && rj.Mask == mask)
 			{
+				if (rj.Why == 1)
+				{
+					unread++;
+				}
+				else if (rj.Why == 2)
+				{
+					large++;
+				}
+				return;
+			}
+			if ((mask & (1 << layer)) == 0 || shadow == ShadowCastingMode.ShadowsOnly || gameObject.hideFlags != 0)
+			{
+				Reject(instanceID, r, mesh, layer, shadow, mask, 0);
 				return;
 			}
 			string name = gameObject.name;
 			if (name.StartsWith("IsvratJelly", StringComparison.Ordinal) || name.StartsWith("MeinaForge", StringComparison.Ordinal) || name.StartsWith("HS2Studio_SoftBody", StringComparison.Ordinal) || mesh == null)
 			{
+				Reject(instanceID, r, mesh, layer, shadow, mask, 0);
 				return;
 			}
 			ChaControl componentInParent = r.GetComponentInParent<ChaControl>();
 			Transform transform = null;
 			Transform transform2 = ((componentInParent != null) ? componentInParent.transform : null);
 			Transform transform3 = r.transform;
+			bool acc = false;
+			Transform slot = null;
 			while (transform3 != null && transform3 != transform2)
 			{
 				if (itemRoots.Contains(transform3))
 				{
 					transform = transform3;
 				}
+				else if (componentInParent != null && transform3.name.StartsWith("ca_slot", StringComparison.Ordinal))
+				{
+					// An accessory: an object of its character's that presses the
+					// other characters, never its own (Own). Its clothes and hair
+					// are not objects, nor is an accessory's part that is hair or
+					// hangs loose (Hangs).
+					acc = true;
+					transform = transform3;
+					slot = transform3;
+				}
 				transform3 = transform3.parent;
 			}
+			// A character's own part (not an accessory, not an item) is left
+			// out before the Studio helper walk - the scene's most renderers.
 			if (componentInParent != null && transform == null)
 			{
+				Reject(instanceID, r, mesh, layer, shadow, mask, 0);
+				return;
+			}
+			if (StudioHelper(r.transform))
+			{
+				Reject(instanceID, r, mesh, layer, shadow, mask, 0);
 				return;
 			}
 			LODGroup componentInParent2 = r.GetComponentInParent<LODGroup>();
@@ -869,6 +1279,7 @@ internal static class SbObjectScene
 				}
 				if (flag2 && !flag)
 				{
+					Reject(instanceID, r, mesh, layer, shadow, mask, 0);
 					return;
 				}
 			}
@@ -892,16 +1303,24 @@ internal static class SbObjectScene
 			}
 			if (!flag3 && sharedMaterials.Length != 0)
 			{
+				Reject(instanceID, r, mesh, layer, shadow, mask, 0);
+				return;
+			}
+			if (acc && Hangs(slot, r, smr, sharedMaterials))
+			{
+				Reject(instanceID, r, mesh, layer, shadow, mask, 0);
 				return;
 			}
 			if (!mesh.isReadable)
 			{
 				unread++;
+				Reject(instanceID, r, mesh, layer, shadow, mask, 1);
 				return;
 			}
 			if (mesh.vertexCount > MaxVertices)
 			{
 				large++;
+				Reject(instanceID, r, mesh, layer, shadow, mask, 2);
 				return;
 			}
 			long key = ((long)mesh.GetInstanceID() << 32) ^ (uint)(num * 2 + ((smr != null) ? 1 : 0));
@@ -921,6 +1340,7 @@ internal static class SbObjectScene
 				value.Layer = gameObject.layer;
 				value.Shadow = r.shadowCastingMode;
 				value.Root = transform;
+				value.Acc = acc;
 				Own(value);
 				return;
 			}
@@ -936,12 +1356,80 @@ internal static class SbObjectScene
 				D = value2,
 				Root = transform,
 				Item = (transform != null),
+				Acc = acc,
 				Bind = ((smr != null) ? mesh.bindposes : null)
 			};
 			Own(src);
 			all.Add(src);
 			byId[instanceID] = src;
 		}
+	}
+
+	/// <summary>
+	/// An accessory's part that is hair or hangs loose: hair by its shader
+	/// or by the game's own mark (ChaAccessoryComponent.rendHair), and any
+	/// part a DynamicBone of the accessory swings (a tie, a ribbon, a tail,
+	/// an earring's drop). It gives way itself and presses nobody - no
+	/// object, like a character's own hair and clothes.
+	/// </summary>
+	private static bool Hangs(Transform slot, Renderer r, SkinnedMeshRenderer smr, Material[] mats)
+	{
+		for (int i = 0; i < mats.Length; i++)
+		{
+			Material material = mats[i];
+			if (material != null && material.shader != null && material.shader.name.IndexOf("hair", StringComparison.OrdinalIgnoreCase) >= 0)
+			{
+				return true;
+			}
+		}
+		ChaAccessoryComponent mark = slot.GetComponentInChildren<ChaAccessoryComponent>(true);
+		if (mark != null && mark.rendHair != null && Array.IndexOf(mark.rendHair, r) >= 0)
+		{
+			return true;
+		}
+		DynamicBone[] swings = slot.GetComponentsInChildren<DynamicBone>(true);
+		if (swings.Length == 0)
+		{
+			return false;
+		}
+		if (smr == null)
+		{
+			return Swung(swings, r.transform);
+		}
+		Transform[] bones = smr.bones;
+		for (int j = 0; bones != null && j < bones.Length; j++)
+		{
+			if (bones[j] != null && Swung(swings, bones[j]))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// <summary>A DynamicBone of the list moves t: t is its root or hangs
+	/// under it, outside what that DynamicBone leaves alone.</summary>
+	private static bool Swung(DynamicBone[] swings, Transform t)
+	{
+		for (int i = 0; i < swings.Length; i++)
+		{
+			DynamicBone db = swings[i];
+			if (db == null || db.m_Root == null || !t.IsChildOf(db.m_Root))
+			{
+				continue;
+			}
+			bool left = false;
+			List<Transform> skip = db.m_Exclusions;
+			for (int j = 0; skip != null && j < skip.Count && !left; j++)
+			{
+				left = skip[j] != null && t.IsChildOf(skip[j]);
+			}
+			if (!left)
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static void Own(Src s)
@@ -955,7 +1443,7 @@ internal static class SbObjectScene
 			if (!(componentInParent == null))
 			{
 				s.Owner = componentInParent.GetInstanceID();
-				s.OwnOk = OwnAllowed(componentInParent, s.Root);
+				s.OwnOk = !s.Acc && OwnAllowed(componentInParent, s.Root);
 			}
 		}
 	}
@@ -1009,6 +1497,201 @@ internal static class SbObjectScene
 		{
 		}
 		return false;
+	}
+
+	/// <summary>The scene's DynamicBoneColliders as objects (Objects): an
+	/// item's - the game's and the mods' collider items - and an accessory's.
+	/// A character's own body colliders are the contact's capsules
+	/// (SbContactRig), not objects; its clothes' and hair's are left out,
+	/// and so is one on an accessory's part a DynamicBone swings (Swung).
+	/// Those on no character go to the bone zones too (SceneColliders).</summary>
+	private static void ScanColliders()
+	{
+		colDirty = false;
+		nextColScan = Time.unscaledTime + RescanSec;
+		for (int i = 0; i < cols.Count; i++)
+		{
+			cols[i].Alive = false;
+		}
+		int sceneHash = 0;
+		int sceneCount = 0;
+		sceneCols.Clear();
+		DynamicBoneCollider[] array = UnityEngine.Object.FindObjectsOfType<DynamicBoneCollider>();
+		for (int i = 0; i < array.Length; i++)
+		{
+			DynamicBoneCollider db = array[i];
+			if (db == null || SbGame.IsInside(db) || db.m_Radius <= 0f)
+			{
+				continue;
+			}
+			GameObject gameObject = db.gameObject;
+			if (gameObject.hideFlags != 0)
+			{
+				continue;
+			}
+			string name = gameObject.name;
+			if (name.StartsWith("IsvratJelly", StringComparison.Ordinal) || name.StartsWith("MeinaForge", StringComparison.Ordinal) || name.StartsWith("HS2Studio_SoftBody", StringComparison.Ordinal))
+			{
+				continue;
+			}
+			ChaControl chara = db.GetComponentInParent<ChaControl>();
+			Transform root = null;
+			bool acc = false;
+			if (chara != null)
+			{
+				Transform stop = chara.transform;
+				Transform slot = null;
+				for (Transform t = db.transform; t != null && t != stop; t = t.parent)
+				{
+					if (itemRoots.Contains(t))
+					{
+						root = t;
+					}
+					else if (t.name.StartsWith("ca_slot", StringComparison.Ordinal))
+					{
+						acc = true;
+						slot = t;
+					}
+				}
+				if (root == null && !acc)
+				{
+					continue;
+				}
+				if (acc && Swung(slot.GetComponentsInChildren<DynamicBone>(true), db.transform))
+				{
+					continue;
+				}
+			}
+			else
+			{
+				if (StudioHelper(db.transform))
+				{
+					continue;
+				}
+				sceneCols.Add(db);
+				sceneHash = sceneHash * 31 + db.GetInstanceID();
+				sceneCount++;
+			}
+			int id = db.GetInstanceID();
+			if (!colById.TryGetValue(id, out Col col) || col.Db != db)
+			{
+				col = new Col
+				{
+					Db = db,
+					T = db.transform,
+					Id = id
+				};
+				cols.Add(col);
+				colById[id] = col;
+			}
+			col.Alive = true;
+			col.Mesh = Capsule(db);
+			col.Owner = ((chara != null) ? chara.GetInstanceID() : 0);
+			col.OwnOk = chara == null || (!acc && root != null && OwnAllowed(chara, root));
+		}
+		if (cols.RemoveAll((Col c) => !c.Alive) > 0)
+		{
+			colById.Clear();
+			for (int i = 0; i < cols.Count; i++)
+			{
+				colById[cols[i].Id] = cols[i];
+			}
+		}
+		if (sceneHash != sceneColsHash || sceneCount != sceneColsCount)
+		{
+			sceneColsHash = sceneHash;
+			sceneColsCount = sceneCount;
+			SceneColsVersion++;
+		}
+	}
+
+	/// <summary>A collider's capsule as a mesh in the collider's own space
+	/// (12 around, 4 rings a cap, the cylinder between), cached by shape.</summary>
+	private static SbObjectMesh Capsule(DynamicBoneCollider db)
+	{
+		SbGame.ColliderShape(db, out var c0, out var c1, out var radius);
+		CapKey key = new CapKey(radius, c0, c1);
+		if (capsules.TryGetValue(key, out var mesh))
+		{
+			return mesh;
+		}
+		Vector3 axis = c1 - c0;
+		float length = axis.magnitude;
+		Vector3 a = ((length > 1E-06f) ? (axis / length) : Vector3.up);
+		Vector3 u = Vector3.Cross(a, (Mathf.Abs(a.y) < 0.9f) ? Vector3.up : Vector3.right).normalized;
+		Vector3 v = Vector3.Cross(a, u);
+		int seg = 12;
+		int half = 4;
+		int rings = 2 * (half + 1);
+		SbV3[] pts = new SbV3[rings * seg];
+		SbV3[] nrm = new SbV3[rings * seg];
+		for (int r = 0; r < rings; r++)
+		{
+			bool top = r > half;
+			int step = (top ? (r - half - 1) : r);
+			float lat = (top ? ((float)step * (float)Math.PI / (2f * (float)half)) : ((0f - (float)Math.PI) / 2f + (float)step * (float)Math.PI / (2f * (float)half)));
+			Vector3 c = (top ? c1 : c0);
+			float s = (float)Math.Sin(lat);
+			float cl = (float)Math.Cos(lat);
+			for (int k = 0; k < seg; k++)
+			{
+				float ang = (float)k * 2f * (float)Math.PI / (float)seg;
+				Vector3 radial = u * (float)Math.Cos(ang) + v * (float)Math.Sin(ang);
+				Vector3 n = a * s + radial * cl;
+				Vector3 p = c + n * radius;
+				int i = r * seg + k;
+				pts[i] = new SbV3(p.x, p.y, p.z);
+				nrm[i] = new SbV3(n.x, n.y, n.z);
+			}
+		}
+		int[] tri = new int[(rings - 1) * seg * 6];
+		int t = 0;
+		for (int r = 0; r + 1 < rings; r++)
+		{
+			for (int k = 0; k < seg; k++)
+			{
+				int k2 = (k + 1) % seg;
+				int p00 = r * seg + k;
+				int p01 = r * seg + k2;
+				int p10 = (r + 1) * seg + k;
+				int p11 = (r + 1) * seg + k2;
+				tri[t++] = p00;
+				tri[t++] = p01;
+				tri[t++] = p10;
+				tri[t++] = p01;
+				tri[t++] = p11;
+				tri[t++] = p10;
+			}
+		}
+		mesh = SbObjectMesh.Build(pts, nrm, tri, null);
+		if (capsules.Count > 512)
+		{
+			capsules.Clear();
+		}
+		capsules[key] = mesh;
+		return mesh;
+	}
+
+	/// <summary>The scene's colliders on no character (the items'), for the
+	/// bone zones' contact: the bone engine presses them as another
+	/// character's. Scanned with the objects, or on their own every
+	/// RescanSec when no mesh zone asks for objects. Main thread.</summary>
+	internal static List<DynamicBoneCollider> SceneColliders()
+	{
+		Hook();
+		if (colDirty || Time.unscaledTime >= nextColScan)
+		{
+			try
+			{
+				ItemRoots();
+				ScanColliders();
+			}
+			catch (Exception e)
+			{
+				SbMain.LogThrottledException("SbObjectScene.SceneColliders", e);
+			}
+		}
+		return sceneCols;
 	}
 
 	private static bool OwnAllowed(ChaControl chara, Transform root)

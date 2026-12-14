@@ -26,15 +26,14 @@ internal enum IejGlyph
 	Brows, Eyes, Pupil, Nose, Cheek, Mouth, Lips, Chin, Ears,
 	Hair, Clothes,
 	// body areas
-	AreaHead, AreaFace, AreaTorso, AreaArms, AreaLegs, AreaOther,
+	AreaHead, AreaTorso, AreaArms, AreaLegs, AreaOther,
 	// window
-	Close, ArrowBack, Chevron, Gear, Reset, Power, Check, Strength,
+	Close, ArrowBack, Chevron, Gear, Reset, Power, Strength,
 	Level1, Level2, Level3, Mesh, Bone,
 	// slider marks
 	Speed, Wobble, UpDown, Side, FrontBack, Soft, OnePiece, Gravity, Landing, Pulse, Squash,
 	// settings
-	Contact, OwnHands, Skirt, Bracelet, Ik, Window, Gauge, Wrench, People, Pause,
-	Count
+	Contact, Skirt, Bracelet, Ik, Window, Gauge, Wrench, People, Pause
 }
 
 internal static class IejGlyphs
@@ -389,8 +388,6 @@ internal static class IejGlyphs
 
 	private static readonly float[] BackPts = new float[6] { 0.62f, 0.22f, 0.34f, 0.5f, 0.62f, 0.78f };
 
-	private static readonly float[] CheckPts = new float[6] { 0.22f, 0.5f, 0.42f, 0.3f, 0.78f, 0.7f };
-
 	// ------------------------------------------------------------------
 	// Glyphs
 	// ------------------------------------------------------------------
@@ -470,8 +467,6 @@ internal static class IejGlyphs
 			return Skirt(u, v);
 		case IejGlyph.AreaHead:
 			return Min(Disc(u, v, 0.5f, 0.64f, 0.22f), Math.Max(Box(u, v, 0.5f, 0.12f, 0.38f, 0.2f, 0.18f), v - 0.3f));
-		case IejGlyph.AreaFace:
-			return Cut(Cut(Cut(Disc(u, v, 0.5f, 0.5f, 0.4f), Disc(u, v, 0.36f, 0.58f, 0.055f)), Disc(u, v, 0.64f, 0.58f, 0.055f)), Stroke(Path(u, v, Arc(0.5f, 0.46f, 0.18f, 200f, 340f, 12)), 0.07f));
 		case IejGlyph.AreaTorso:
 			return Fill(u, v, TorsoFill);
 		case IejGlyph.AreaArms:
@@ -500,8 +495,6 @@ internal static class IejGlyphs
 			return Math.Min(Stroke(Path(u, v, ResetArc), 0.1f), Head(u, v, 0.66f, 0.73f, -0.9f, 0.45f, 0.2f));
 		case IejGlyph.Power:
 			return Math.Min(Stroke(Path(u, v, PowerArc), 0.1f), Cap(u, v, 0.5f, 0.5f, 0.5f, 0.88f, 0.055f));
-		case IejGlyph.Check:
-			return Stroke(Path(u, v, CheckPts), 0.13f);
 		case IejGlyph.Strength:
 			return Fill(u, v, Bolt) - 0.01f;
 		case IejGlyph.Level1:
@@ -566,8 +559,6 @@ internal static class IejGlyphs
 			return Min(Oval(u, v, 0.5f, 0.5f, 0.34f, 0.15f), Head(u, v, 0.5f, 0.68f, 0f, -1f, 0.16f), Head(u, v, 0.5f, 0.32f, 0f, 1f, 0.16f));
 		case IejGlyph.Contact:
 			return Hand(u, v);
-		case IejGlyph.OwnHands:
-			return Math.Min(Hand(u, v), Cap(u, v, 0.12f, 0.08f, 0.88f, 0.08f, 0.04f));
 		case IejGlyph.Bracelet:
 			return Math.Min(Stroke(Math.Abs(Oval(u, v, 0.5f, 0.46f, 0.32f, 0.16f)), 0.09f), Disc(u, v, 0.5f, 0.3f, 0.09f));
 		case IejGlyph.Ik:

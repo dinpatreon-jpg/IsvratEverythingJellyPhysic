@@ -93,12 +93,16 @@ internal static class MfInputBlocker
 		return false;
 	}
 
-	internal static void Tick(bool wantBlocked)
+	internal static void Tick(bool wantBlocked, bool pressed = false)
 	{
 		_blocked = wantBlocked;
 		if (wantBlocked)
 		{
 			BlockUi();
+			if (pressed)
+			{
+				LetGoOfStudioField();
+			}
 		}
 		else
 		{
@@ -137,7 +141,6 @@ internal static class MfInputBlocker
 				_blockedInput = gameObject.AddComponent<MfBlockedInput>();
 			}
 			current.GetComponents(_modules);
-			bool flag = false;
 			for (int i = 0; i < _modules.Count; i++)
 			{
 				BaseInputModule baseInputModule = _modules[i];
@@ -152,20 +155,31 @@ internal static class MfInputBlocker
 				}
 				_swapped.Add(new KeyValuePair<BaseInputModule, BaseInput>(baseInputModule, baseInput));
 				_inputOverride.SetValue(baseInputModule, _blockedInput);
-				flag = true;
 			}
 			_modules.Clear();
-			// A text field of Studio's UI that had focus would keep reading
-			// the keyboard while the user types into the window - let it go,
-			// as disabling the EventSystem would.
-			if (flag && current.currentSelectedGameObject != null && !current.alreadySelecting)
+		}
+		catch (Exception ex)
+		{
+			MfPlugin.Log.LogInfo("[IsvratJelly] Could not block Studio's UI under the window: " + ex.Message);
+		}
+	}
+
+	/// <summary>A press in the window: a text field of Studio's UI that had
+	/// focus lets it go, as clicking anywhere else in Studio would. Only
+	/// passing over the window leaves it focused.</summary>
+	private static void LetGoOfStudioField()
+	{
+		try
+		{
+			EventSystem current = EventSystem.current;
+			if (current != null && current.currentSelectedGameObject != null && !current.alreadySelecting)
 			{
 				current.SetSelectedGameObject(null);
 			}
 		}
 		catch (Exception ex)
 		{
-			MfPlugin.Log.LogInfo("[IsvratJelly] Could not block Studio's UI under the window: " + ex.Message);
+			MfPlugin.Log.LogInfo("[IsvratJelly] Could not let go of Studio's field: " + ex.Message);
 		}
 	}
 

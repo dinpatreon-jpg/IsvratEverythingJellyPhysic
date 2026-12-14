@@ -363,7 +363,8 @@ internal sealed class SbLayeredSupport
 
 	private void AdvanceLoadedCarrier(float dt, SbV3 force0, SbV3 force1)
 	{
-		float num = Math.Min(0.1f, Math.Max(0f, dt));
+		// The caller bounds the span (SbVolume.GridSteps).
+		float num = Math.Min(SbClock.LongestSpan, Math.Max(0f, dt));
 		if (num <= 0f)
 		{
 			return;

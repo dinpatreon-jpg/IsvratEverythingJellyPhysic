@@ -34,6 +34,26 @@ internal sealed class SbBulk
 
 	internal SbAuthoredShapeState AuthoredShape;
 
+	/// <summary>The game's own gravity (with Source's Force on top, as the
+	/// game adds the two) and per-particle elasticity and stiffness of
+	/// Source, for the rest shape and gravity: what it holds, or the game's
+	/// values BreastPhysicsController keeps while it has its own in it
+	/// (SbBreastPhysicsController.GameValues, every Apply).</summary>
+	internal Vector3 GameGravity;
+
+	internal float[] GameElasticity = new float[0];
+
+	internal float[] GameStiffness = new float[0];
+
+	/// <summary>A sum of what Source held at the last read (GameValues
+	/// reads again only when it changes).</summary>
+	internal float HeldKey;
+
+	internal bool HeldKeyValid;
+
+	/// <summary>BreastPhysicsController has its own values in Source.</summary>
+	internal bool BpcOwn;
+
 	internal SbBulkPose Pose;
 
 	internal bool HasBindMatrices;
@@ -99,7 +119,7 @@ internal sealed class SbBulk
 		Pose.Origin = authoredShape?.ReferenceOrigin ?? Pose.BonePosition;
 		Pose.Rotation = authoredShape?.ReferenceRotation ?? Pose.BoneRotation;
 		Pose.PhysicsGravity = Physics.gravity;
-		Pose.Gravity = ((Source != null) ? Source.Gravity : Pose.PhysicsGravity);
+		Pose.Gravity = ((Source != null) ? (HeldKeyValid ? GameGravity : (Source.Gravity + Source.Force)) : Pose.PhysicsGravity);
 		Pose.NativeGravity = authoredShape?.NativeGravity ?? Pose.Gravity;
 		Pose.ShapeTipEdit = authoredShape?.TipEdit ?? Vector3.zero;
 		Pose.OwnerChanges = authoredShape?.OwnerChanges ?? 0;

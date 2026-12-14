@@ -70,13 +70,13 @@ internal static class SbStyle
 	/// standard). Its skin ceiling grows by ThighCeilGain only.</summary>
 	internal const float ThighGain = 1.56f;
 
-	/// <summary>The thigh's skin ceiling (SbLowerTissue.SkinLimitAt) x1.2.
-	/// Grown with the whole ThighGain, a hard shake carried the middle of
-	/// the thigh almost half its radius off and made the slope down to the
-	/// still knee 1.56x as steep: the thigh bent hard, went thin where it
-	/// moved furthest and broke at the knee. The extra strength shows in
-	/// ordinary motion; the hardest shake stops at this ceiling.</summary>
-	internal const float ThighCeilGain = 1.2f;
+	/// <summary>The thigh's skin ceiling (SbLowerTissue.SkinLimitAt) x1.6.
+	/// At 1.2 the ceiling, not the lattice, would stop an ordinary drop (the
+	/// skin peaks at 2.9 mm where the lattice gives 4.2, measured) and the
+	/// thigh would hardly show. The slope down to the still knee is
+	/// rounded by SkinLimitAt's soft minimum and the skin's shape
+	/// smoothing; the hardest shake still stops at this ceiling.</summary>
+	internal const float ThighCeilGain = 1.6f;
 
 	/// <summary>Share of the butt's inward motion kept.</summary>
 	internal static float ButtInward(int s)

@@ -1988,7 +1988,7 @@ internal static class MfNodesFollow
 			}
 			f.CorT = vector - (f.CorR = quaternion * Quaternion.Inverse(f.BaseR)) * f.BaseT;
 			f.CorOk = true;
-			float t = 1f - Mathf.Exp((0f - Time.unscaledDeltaTime) / 0.5f);
+			float t = 1f - Mathf.Exp((0f - SbClock.UnscaledDelta) / 0.5f);
 			f.BaseR = Quaternion.Slerp(f.BaseR, quaternion, t);
 			f.BaseT = Vector3.Lerp(f.BaseT, vector, t);
 		}

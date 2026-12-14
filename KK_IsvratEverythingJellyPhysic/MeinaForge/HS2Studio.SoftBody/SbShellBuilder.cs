@@ -30,17 +30,11 @@ internal static class SbShellBuilder
 		}
 	}
 
-	internal static float CfgEnvelopeStart
-	{
-		get
-		{
-			if (SbMain.CfgShellEnvelopeStart == null)
-			{
-				return 0.75f;
-			}
-			return SbMain.CfgShellEnvelopeStart.Value;
-		}
-	}
+	/// <summary>Where a point's binding weight starts to fade toward the
+	/// edge of a part, as a share of its radius (0 at the edge). It decides
+	/// the binding's reach only: the drawn motion comes from the volume's
+	/// own blend.</summary>
+	internal const float CfgEnvelopeStart = 0.6f;
 
 	internal static SbShell Build(SbBulk bulk, SbSkinRegion region, SbChartResult chart, SbOriginalMeshData orig, SbSoftMesh mesh)
 	{
@@ -91,7 +85,7 @@ internal static class SbShellBuilder
 		}
 		if (list.Count < 3)
 		{
-			SbMain.Log.LogInfo("[SoftBody] v4 " + bulk.GroupKey + " could not build chart triangles (0 region triangles)");
+			SbMain.Log.LogInfo("[SoftBody] " + bulk.GroupKey + " could not build chart triangles (0 region triangles)");
 			return null;
 		}
 		float num5 = ((num4 > 0) ? ((float)(num3 / (double)num4)) : (maxGeodesic * 0.05f));
@@ -331,7 +325,7 @@ internal static class SbShellBuilder
 		}
 		sbShell.PActive = new bool[num10];
 		sbShell.PActiveScratch = new bool[num10];
-		sbShell.BuildDiagText = bulk.GroupKey + " v4 shell generation: particles=" + num10 + "(rings=" + num9 + " center 1 + outer=" + array2[num9] + ") triangles=" + sbShell.TriCount + " edges=" + sbShell.EdgeCount + " neighbour links=" + ((sbShell.NbrList != null) ? sbShell.NbrList.Length : 0) + " spacing used=" + sbShell.SpacingMmUsed.ToString("F2") + "mm (target " + CfgSpacingMm.ToString("F1") + "mm) R_max=" + chart.MaxGeodesicWorldMm.ToString("F1") + "mm | chart triangles=" + sbChartLocator.TriangleCount + " inverted (sign(den) in minority)=" + sbChartLocator.InvertedTriangleCount + "(" + (sbChartLocator.InvertedRatio * 100f).ToString("F2") + "%) degenerate=" + sbChartLocator.DegenerateTriangleCount + " / inverted shell triangles=" + (sbChartLocator2?.InvertedTriangleCount ?? (-1)) + " | shell->body: particles outside the chart projected to nearest=" + num29 + " / body->shell: bound vertices=" + num38 + "/" + num + "(of which rescued by nearest particle=" + num39 + ")(envelope e(d)=smootherstep 1->0 over d in [" + num36.ToString("F2") + "xR_shell, R_shell]. R_shell=actual outer ring radius=" + SbUnits.LenToMm(num37 * chart.BindToWorldScale).ToString("F1") + "mm)";
+		sbShell.BuildDiagText = bulk.GroupKey + " shell generation: particles=" + num10 + "(rings=" + num9 + " center 1 + outer=" + array2[num9] + ") triangles=" + sbShell.TriCount + " edges=" + sbShell.EdgeCount + " neighbour links=" + ((sbShell.NbrList != null) ? sbShell.NbrList.Length : 0) + " spacing used=" + sbShell.SpacingMmUsed.ToString("F2") + "mm (target " + CfgSpacingMm.ToString("F1") + "mm) R_max=" + chart.MaxGeodesicWorldMm.ToString("F1") + "mm | chart triangles=" + sbChartLocator.TriangleCount + " inverted (sign(den) in minority)=" + sbChartLocator.InvertedTriangleCount + "(" + (sbChartLocator.InvertedRatio * 100f).ToString("F2") + "%) degenerate=" + sbChartLocator.DegenerateTriangleCount + " / inverted shell triangles=" + (sbChartLocator2?.InvertedTriangleCount ?? (-1)) + " | shell->body: particles outside the chart projected to nearest=" + num29 + " / body->shell: bound vertices=" + num38 + "/" + num + "(of which rescued by nearest particle=" + num39 + ")(envelope e(d)=smootherstep 1->0 over d in [" + num36.ToString("F2") + "xR_shell, R_shell]. R_shell=actual outer ring radius=" + SbUnits.LenToMm(num37 * chart.BindToWorldScale).ToString("F1") + "mm)";
 		SbMain.LogDetail("[SoftBody] " + sbShell.BuildDiagText);
 		return sbShell;
 	}

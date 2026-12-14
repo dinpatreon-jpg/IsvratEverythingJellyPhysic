@@ -8,8 +8,6 @@ internal sealed class SbSkinRegion
 {
 	internal Vector3[] ContactBindNormal;
 
-	internal Vector3[] ContactBindNormalWide;
-
 	internal int[] ContactWeldOf;
 
 	internal int[] ContactWeldStart;
@@ -28,9 +26,13 @@ internal sealed class SbSkinRegion
 
 	internal volatile SbContactFineShown FineShown;
 
-	internal static int ContactNormalPasses = 25;
-
-	internal static int ContactNormalPassesWide = 120;
+	/// <summary>How wide the skin is read for a point's contact normal: this
+	/// share of the square root of the region's area (about 2 cm on a
+	/// breast), measured in distance. The normal is the part's shape at
+	/// that size whatever the mesh's density: a dense nipple, a fold or a
+	/// seam of a few millimetres does not turn it, so every point of such
+	/// a detail looks for a body the way the skin around it does.</summary>
+	internal static float ContactNormalReach = 0.1f;
 
 	internal SbLowerTissue LowerTissue;
 
@@ -144,6 +146,12 @@ internal sealed class SbSkinRegion
 
 	internal float[] ClothFollowS0;
 
+	/// <summary>Per follow row, the part of its skin ride (SbSkin.ClothBoundShare)
+	/// a row keeps near a garment edge that spans more skin than its own
+	/// length - cloth bridging a cleavage or lying in a fold: 0 at such an
+	/// edge, 1 from 2.5 cm away. Null: the garment has no such edge.</summary>
+	internal float[] ClothBoundFade;
+
 	internal float ClothFollowNSign;
 
 	internal int[] ClothPushSample;
@@ -169,8 +177,6 @@ internal sealed class SbSkinRegion
 	internal float[] ClothNodeRowW;
 
 	internal Vector3[] ClothNodeDisp;
-
-	internal Vector3[] ContactNodeDisp;
 
 	internal int[] SkinUnderTri;
 
@@ -293,6 +299,7 @@ internal sealed class SbSkinRegion
 				array2[array[num4]] += vector2;
 			}
 		}
+		Vector3[] areaVec = (Vector3[])array2.Clone();
 		for (int k = 0; k < array2.Length; k++)
 		{
 			array2[k] = array2[k].normalized;
@@ -326,43 +333,20 @@ internal sealed class SbSkinRegion
 				}
 			}
 		}
-		Vector3[] array4 = new Vector3[list2.Count];
-		Vector3[] array5 = new Vector3[list2.Count];
-		for (int num9 = 0; num9 < array4.Length; num9++)
-		{
-			array4[num9] = array2[list2[num9]];
-		}
-		Vector3[] array6 = null;
-		for (int num10 = 0; num10 < ContactNormalPassesWide; num10++)
-		{
-			for (int num11 = 0; num11 < array4.Length; num11++)
-			{
-				Vector3 vector3 = array4[num11];
-				List<int> list3 = array3[num11];
-				for (int num12 = 0; num12 < list3.Count; num12++)
-				{
-					vector3 += array4[list3[num12]];
-				}
-				array5[num11] = vector3.normalized;
-			}
-			Vector3[] array7 = array4;
-			array4 = array5;
-			array5 = array7;
-			if (num10 + 1 == ContactNormalPasses)
-			{
-				array6 = new Vector3[VertIdx.Length];
-				for (int num13 = 0; num13 < array6.Length; num13++)
-				{
-					int num14 = VertIdx[num13];
-					array6[num13] = ((num14 >= 0 && num14 < num && dictionary2.TryGetValue(array[num14], out var value4)) ? array4[value4] : Vector3.up);
-				}
-			}
-		}
-		Vector3[] array8 = new Vector3[VertIdx.Length];
-		for (int num15 = 0; num15 < array8.Length; num15++)
+		Vector3[] narrow;
+		ShapeNormals(vertices, array, areaVec, list2, out narrow);
+		Vector3[] array6 = new Vector3[VertIdx.Length];
+		for (int num15 = 0; num15 < array6.Length; num15++)
 		{
 			int num16 = VertIdx[num15];
-			array8[num15] = ((num16 >= 0 && num16 < num && dictionary2.TryGetValue(array[num16], out var value5)) ? array4[value5] : Vector3.up);
+			if (num16 >= 0 && num16 < num && dictionary2.TryGetValue(array[num16], out var value5))
+			{
+				array6[num15] = narrow[value5];
+			}
+			else
+			{
+				array6[num15] = Vector3.up;
+			}
 		}
 		int[] array9 = new int[VertIdx.Length];
 		int count2 = list2.Count;
@@ -385,9 +369,143 @@ internal sealed class SbSkinRegion
 		ContactWeldOf = array9;
 		ContactWeldStart = array10;
 		ContactWeldNbr = list4.ToArray();
-		ContactBindNormalWide = array8;
-		ContactBindNormal = array6 ?? array8;
+		ContactBindNormal = array6;
 		ContactSkin = BuildContactSkin(vertices, triangles, array, dictionary2, list2, count2, array10, ContactWeldNbr, array2);
+	}
+
+	/// <summary>
+	/// The region's contact normals (bind pose, one per welded point of
+	/// ids): each is the mean of the skin's face normals around it,
+	/// weighted by their area and by their distance from the point (a
+	/// smooth bump reaching 2.83 widths; the width is ContactNormalReach x
+	/// the square root of the region's area). The skin around is every point of the mesh near the
+	/// region, taken together cell by cell (a third of the width, eight
+	/// facings to a cell), so a dense patch costs what a coarse one does
+	/// and a patch that shares no edge with the skin under it is read with
+	/// it. Skin that faces away from the point's own side (the chest under
+	/// a breast's fold) is left out: the mean is taken three times, each
+	/// time with the side the last one found.
+	/// </summary>
+	private static void ShapeNormals(Vector3[] v, int[] weld, Vector3[] areaVec, List<int> ids, out Vector3[] narrow)
+	{
+		int n = ids.Count;
+		narrow = new Vector3[n];
+		Vector3[] wpos = new Vector3[areaVec.Length];
+		bool[] wset = new bool[areaVec.Length];
+		for (int i = 0; i < v.Length; i++)
+		{
+			int w = weld[i];
+			if (!wset[w])
+			{
+				wset[w] = true;
+				wpos[w] = v[i];
+			}
+		}
+		double area = 0.0;
+		Vector3 lo = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
+		Vector3 hi = new Vector3(float.MinValue, float.MinValue, float.MinValue);
+		for (int i = 0; i < n; i++)
+		{
+			area += areaVec[ids[i]].magnitude;
+			Vector3 p = wpos[ids[i]];
+			lo = Vector3.Min(lo, p);
+			hi = Vector3.Max(hi, p);
+			narrow[i] = areaVec[ids[i]].normalized;
+		}
+		// A face's cross product is twice its area, and each face gives it
+		// to its three points.
+		float size = (float)Math.Sqrt(area / 6.0);
+		if (!(size > 0f) || n == 0)
+		{
+			return;
+		}
+		float reachN = 2.83f * ContactNormalReach * size;
+		float cell = Mathf.Max(1E-06f, ContactNormalReach * size / 3f);
+		Vector3 pad = new Vector3(reachN, reachN, reachN);
+		lo -= pad;
+		hi += pad;
+		Dictionary<long, int> cellOf = new Dictionary<long, int>();
+		List<Vector3> sumVec = new List<Vector3>();
+		List<Vector3> sumPos = new List<Vector3>();
+		List<float> sumW = new List<float>();
+		for (int w = 0; w < areaVec.Length; w++)
+		{
+			if (!wset[w])
+			{
+				continue;
+			}
+			Vector3 a = areaVec[w];
+			float m = a.magnitude;
+			Vector3 p = wpos[w];
+			if (!(m > 0f) || p.x < lo.x || p.y < lo.y || p.z < lo.z || p.x > hi.x || p.y > hi.y || p.z > hi.z)
+			{
+				continue;
+			}
+			long cx = (long)Mathf.FloorToInt((p.x - lo.x) / cell);
+			long cy = (long)Mathf.FloorToInt((p.y - lo.y) / cell);
+			long cz = (long)Mathf.FloorToInt((p.z - lo.z) / cell);
+			long facing = ((a.x < 0f) ? 1 : 0) | ((a.y < 0f) ? 2 : 0) | ((a.z < 0f) ? 4 : 0);
+			long key = (((cx * 2097152L + cy) * 2097152L + cz) << 3) | facing;
+			if (!cellOf.TryGetValue(key, out var at))
+			{
+				at = (cellOf[key] = sumVec.Count);
+				sumVec.Add(Vector3.zero);
+				sumPos.Add(Vector3.zero);
+				sumW.Add(0f);
+			}
+			sumVec[at] += a;
+			sumPos[at] += p * m;
+			sumW[at] += m;
+		}
+		int count = sumVec.Count;
+		Vector3[] aVec = sumVec.ToArray();
+		Vector3[] aPos = new Vector3[count];
+		Vector3[] aDir = new Vector3[count];
+		for (int j = 0; j < count; j++)
+		{
+			aPos[j] = sumPos[j] / sumW[j];
+			aDir[j] = aVec[j].normalized;
+		}
+		Vector3[] next = new Vector3[n];
+		for (int pass = 0; pass < 3; pass++)
+		{
+			// Three times, each from the side the last one found.
+			float over = 1f / (reachN * reachN);
+			for (int i = 0; i < n; i++)
+			{
+				Vector3 p = wpos[ids[i]];
+				Vector3 side = narrow[i];
+				bool sided = side.sqrMagnitude > 0.25f;
+				Vector3 sum = Vector3.zero;
+				for (int j = 0; j < count; j++)
+				{
+					Vector3 d = aPos[j] - p;
+					float q = 1f - (d.x * d.x + d.y * d.y + d.z * d.z) * over;
+					if (!(q > 0f))
+					{
+						continue;
+					}
+					float g = 1f;
+					if (sided)
+					{
+						// Full for skin facing within 72 degrees of the point's
+						// side, none past 102.
+						g = (side.x * aDir[j].x + side.y * aDir[j].y + side.z * aDir[j].z + 0.2f) * 2f;
+						if (!(g > 0f))
+						{
+							continue;
+						}
+						g = ((g >= 1f) ? 1f : (g * g * (3f - 2f * g)));
+					}
+					sum += aVec[j] * (q * q * g);
+				}
+				float len = sum.magnitude;
+				next[i] = ((len > 1E-20f) ? (sum / len) : side);
+			}
+			Vector3[] swap = narrow;
+			narrow = next;
+			next = swap;
+		}
 	}
 
 	private SbContactSkin BuildContactSkin(Vector3[] v, int[] tri, int[] weld, Dictionary<int, int> mine, List<int> ids, int count, int[] start, int[] nbr, Vector3[] weldNormal)
@@ -509,11 +627,6 @@ internal sealed class SbSkinRegion
 	internal Vector3 ContactNormal(int i)
 	{
 		return ContactNormal(i, ContactBindNormal);
-	}
-
-	internal Vector3 ContactNormalWide(int i)
-	{
-		return ContactNormal(i, ContactBindNormalWide);
 	}
 
 	private Vector3 ContactNormal(int i, Vector3[] n)

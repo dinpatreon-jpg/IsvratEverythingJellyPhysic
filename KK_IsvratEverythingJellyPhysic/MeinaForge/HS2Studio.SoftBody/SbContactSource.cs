@@ -28,7 +28,9 @@ internal sealed class SbContactSource
 
 	private float lastT;
 
-	internal bool Update(float invDt)
+	/// <summary>This frame's capsule, once a frame whoever asks; its speed is
+	/// the move since the last update by the game time between them.</summary>
+	internal bool Update()
 	{
 		int frameCount = Time.frameCount;
 		if (frame == frameCount)
@@ -43,9 +45,11 @@ internal sealed class SbContactSource
 			return false;
 		}
 		float time = Time.time;
-		bool flag = hasLast && invDt > 0f && (time - lastT) * invDt < 1.5f;
-		V0 = (flag ? ((p - P0) * invDt) : Vector3.zero);
-		V1 = (flag ? ((p2 - P1) * invDt) : Vector3.zero);
+		float span = time - lastT;
+		bool flag = hasLast && span > 1E-06f && span <= SbClock.Longest;
+		float inv = (flag ? (1f / span) : 0f);
+		V0 = (flag ? ((p - P0) * inv) : Vector3.zero);
+		V1 = (flag ? ((p2 - P1) * inv) : Vector3.zero);
 		P0 = p;
 		P1 = p2;
 		R = r;

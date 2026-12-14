@@ -290,6 +290,9 @@ internal static class SbSkin
 	private static int _threadErrorSuppressed;
     internal static double ClothBuildCaptureMs;
 
+	/// <summary>Garment meshes (instance ids) the log already named as unreadable.</summary>
+	private static readonly HashSet<int> _unreadableSaid = new HashSet<int>();
+
 	internal static string ClothBuildPhases;
 
     private static readonly List<SbSkinApplier> _pendingClothAppliers = new List<SbSkinApplier>();
@@ -312,6 +315,8 @@ internal static class SbSkin
 
 	internal static readonly float LowerBindScale = 10f;
     internal static float SkinUnderKeepBand = 0.15f;
+	/// <summary>The skin is held under the garments (self-test: tune skinunder).</summary>
+	internal static bool SkinUnderOn = true;
     internal static string SkinUnderPhases = "";
     [ThreadStatic]
 	private static bool SkinUnderFineWrite;
@@ -497,9 +502,117 @@ internal static class SbSkin
 						sbClothRows.Caches[k] = body.Regions[k].PureSkinPosCache;
 					}
 					sbClothRows.AnyPush = false;
+					sbClothRows.Ready = false;
 				}
 			}
 		}
+	}
+
+	private static string RowMm(Vector3 v)
+	{
+		return "(" + SbUnits.LenToMm(v.x).ToString("F1") + " " + SbUnits.LenToMm(v.y).ToString("F1") + " " + SbUnits.LenToMm(v.z).ToString("F1") + ")";
+	}
+
+	/// <summary>Self-test (clothrow GARMENT VERTEX): what moves one garment
+	/// vertex this frame - the body field, the ride on the skin it is bound
+	/// to, what cuts the ride, and the skin's own motion at the three bound
+	/// vertices.</summary>
+	internal static string ClothRowInfo(SkinnedMeshRenderer bodySmr, SkinnedMeshRenderer clothSmr, int meshVertex)
+	{
+		JoinPipelinedJobs();
+		SbSkinApplier body = GetApplier(bodySmr);
+		SbSkinApplier cloth = GetApplier(clothSmr);
+		SbOriginalMeshData clothOrig = SbSoft.GetOriginal(clothSmr);
+		if (body == null || cloth == null || clothOrig == null || body.LastDispWorldAtVert == null || body.VertToLocalIdxArr == null)
+		{
+			return "no garment follow";
+		}
+		Vector3[] shown = body.LastDispWorldAtVert;
+		int[] v2l = body.VertToLocalIdxArr;
+		StringBuilder sb = new StringBuilder();
+		foreach (SbSkinRegion region in cloth.Regions)
+		{
+			if (region == null || !region.IsCloth || region.ClothFollowLocalIdx == null || region.ClothNbrStart == null || region.VertToLocalIdx == null || !region.VertToLocalIdx.TryGetValue(meshVertex, out var local))
+			{
+				continue;
+			}
+			int row = Array.IndexOf(region.ClothFollowLocalIdx, local);
+			SbClothRows rows = (row >= 0) ? ClothRowsFor(region, body) : null;
+			if (rows == null)
+			{
+				continue;
+			}
+			Vector3 field = ClothRowsField(rows, region, row, shown);
+			float over = 0f;
+			float gapFade = (region.ClothFollowGap0 != null) ? ClothRowsGapFade(rows, region, clothOrig, row, local, meshVertex, out over) : 1f;
+			Vector3 delta = ClothBoundDelta(region, row, body, field);
+			sb.Append(" | kind ").Append(region.ClothSpatialKind).Append(" row ").Append(row)
+				.Append(" follow ").Append(region.ClothFollowT[row].ToString("F2"))
+				.Append(" gap fade ").Append(gapFade.ToString("F2"))
+				.Append(" bound gap ").Append((region.ClothFollowGap0 != null) ? SbUnits.LenToMm(region.ClothFollowGap0[row]).ToString("F1") : "-")
+				.Append(" height ").Append((region.ClothFollowS0 != null) ? SbUnits.LenToMm(region.ClothFollowS0[row]).ToString("F1") : "-")
+				.Append(" mm, ride by distance ").Append(ClothBoundShareRaw(region, row).ToString("F2"))
+				.Append(" seam fade ").Append((region.ClothBoundFade != null) ? region.ClothBoundFade[row].ToString("F2") : "-")
+				.Append(" over ").Append(SbUnits.LenToMm(over).ToString("F1"))
+				.Append(" mm ride kept ").Append(ClothRideKeep(over).ToString("F2"))
+				.Append(" field ").Append(RowMm(field)).Append(" ride adds ").Append(RowMm(delta * ClothRideKeep(over)))
+				.Append(" bound skin");
+			for (int k = 0; k < 3; k++)
+			{
+				int bv = (k == 0) ? region.ClothFollowBodyVert0[row] : ((k == 1) ? region.ClothFollowBodyVert1[row] : region.ClothFollowBodyVert2[row]);
+				float bw = (k == 0) ? region.ClothFollowW0[row] : ((k == 1) ? region.ClothFollowW1[row] : region.ClothFollowW2[row]);
+				int bl = (bv >= 0 && bv < v2l.Length) ? v2l[bv] : (-1);
+				sb.Append(' ').Append(bv).Append('x').Append(bw.ToString("F2")).Append((bl >= 0 && bl < shown.Length) ? RowMm(shown[bl]) : "(still)");
+			}
+		}
+		int cl = (cloth.VertToLocalIdxArr != null && meshVertex >= 0 && meshVertex < cloth.VertToLocalIdxArr.Length) ? cloth.VertToLocalIdxArr[meshVertex] : (-1);
+		if (cl >= 0 && cloth.LastDispWorldAtVert != null && cl < cloth.LastDispWorldAtVert.Length)
+		{
+			sb.Insert(0, "moved " + RowMm(cloth.LastDispWorldAtVert[cl]));
+		}
+		return (sb.Length > 0) ? sb.ToString() : "not a followed vertex";
+	}
+
+	/// <summary>Self-test (skinheld): the skin one garment holds under
+	/// itself, counted by body part.</summary>
+	internal static string SkinHeldInfo(SkinnedMeshRenderer bodySmr, SkinnedMeshRenderer clothSmr)
+	{
+		JoinPipelinedJobs();
+		SbSkinApplier body = GetApplier(bodySmr);
+		SbSkinApplier cloth = GetApplier(clothSmr);
+		if (body == null || cloth == null || body.VertToLocalIdxArr == null || body.AskinRegionOfVert == null)
+		{
+			return "nothing held";
+		}
+		int[] v2l = body.VertToLocalIdxArr;
+		StringBuilder sb = new StringBuilder();
+		foreach (SbSkinRegion region in cloth.Regions)
+		{
+			if (region == null || !region.IsCloth || region.SkinUnderBody == null)
+			{
+				continue;
+			}
+			Dictionary<string, int> parts = new Dictionary<string, int>();
+			foreach (int v in region.SkinUnderBody)
+			{
+				int l = (v >= 0 && v < v2l.Length) ? v2l[v] : (-1);
+				if (l < 0 || l >= body.AskinRegionOfVert.Length)
+				{
+					continue;
+				}
+				int ri = body.AskinRegionOfVert[l];
+				SbSkinRegion part = (ri >= 0 && ri < body.Regions.Count) ? body.Regions[ri] : null;
+				string key = (part != null && part.Bulk != null && part.Bulk.GroupKey != null) ? part.Bulk.GroupKey : "-";
+				parts.TryGetValue(key, out var n);
+				parts[key] = n + 1;
+			}
+			sb.Append(" | kind ").Append(region.ClothSpatialKind).Append(" holds ").Append(region.SkinUnderBody.Length).Append(':');
+			foreach (KeyValuePair<string, int> it in parts)
+			{
+				sb.Append(' ').Append(it.Key).Append('=').Append(it.Value);
+			}
+		}
+		return (sb.Length > 0) ? sb.ToString() : "nothing held";
 	}
 
 	private static SbClothRows ClothRowsFor(SbSkinRegion region, SbSkinApplier body)
@@ -667,6 +780,240 @@ internal static class SbSkin
 		return new Vector3(num, num2, num3);
 	}
 
+	/// <summary>How much of a garment row moves with the skin it is bound to
+	/// instead of with the body field: all of it up to 8 mm from the skin
+	/// (or 3 mm inside it), none from 25 mm (10 mm inside), none with no
+	/// bound triangle. The distance is the one to the bound point
+	/// (ClothFollowGap0), not the height over the triangle's plane, which
+	/// stays small beside the triangle. ClothBoundFade takes the ride off
+	/// cloth that bridges a crease.</summary>
+	private static float ClothBoundShare(SbSkinRegion region, int j)
+	{
+		float share = ClothBoundShareRaw(region, j);
+		float[] fade = region.ClothBoundFade;
+		return (fade != null) ? (share * fade[j]) : share;
+	}
+
+	private static float ClothBoundShareRaw(SbSkinRegion region, int j)
+	{
+		if (region.ClothNbrStart == null || region.ClothFollowS0 == null || region.ClothFollowBodyVert0[j] < 0)
+		{
+			return 0f;
+		}
+		float s0 = region.ClothFollowS0[j];
+		float d = Mathf.Abs(s0);
+		float[] gap0 = region.ClothFollowGap0;
+		if (gap0 != null && gap0[j] > d)
+		{
+			d = gap0[j];
+		}
+		if (!(s0 > 0f))
+		{
+			return ClothInsideOn((s0 < 0f) ? (0f - d) : 0f);
+		}
+		float near = SbUnits.Len(ClothRideNearM);
+		float far = SbUnits.Len(ClothRideFarM);
+		if (d >= far)
+		{
+			return 0f;
+		}
+		if (d <= near)
+		{
+			return 1f;
+		}
+		float t = (far - d) / (far - near);
+		return t * t * (3f - 2f * t);
+	}
+
+	/// <summary>How much of its skin ride (ClothBoundDelta) a garment row
+	/// keeps in a pose that took it away from the skin it is bound to: all of
+	/// it within 5 mm of its bound distance, none from 20 mm. A skirt bound
+	/// on the thigh it lay on and lifted off it by the pose moves with the
+	/// body field, as the cloth around it does.</summary>
+	private static float ClothRideKeep(float over)
+	{
+		float near = SbUnits.Len(0.005f);
+		float far = SbUnits.Len(0.02f);
+		if (!(over > near))
+		{
+			return 1f;
+		}
+		if (over >= far)
+		{
+			return 0f;
+		}
+		float t = (far - over) / (far - near);
+		return t * t * (3f - 2f * t);
+	}
+
+	/// <summary>Builds SbSkinRegion.ClothBoundFade. A garment edge whose two
+	/// ends are bound to places on the body over 1.5 times the edge apart
+	/// spans more skin than its own length - cloth bridging a cleavage or
+	/// lying in a fold, its ends on two sides. Riding the skin, such an edge
+	/// takes the whole difference of the two sides' motion on itself: the
+	/// rows within 2.5 cm of it go back to the body field, which is one
+	/// smooth motion for both sides.</summary>
+	private static float[] ClothBoundFadeOf(SbSkinRegion region, int[] clothTris, Vector3[] clothPos, Vector3[] bodyPos)
+	{
+		int[] rowLocal = region.ClothFollowLocalIdx;
+		int[] bv0 = region.ClothFollowBodyVert0;
+		int[] bv1 = region.ClothFollowBodyVert1;
+		int[] bv2 = region.ClothFollowBodyVert2;
+		Dictionary<int, int> localOf = region.VertToLocalIdx;
+		if (clothTris == null || clothPos == null || bodyPos == null || rowLocal == null || bv0 == null || bv1 == null || bv2 == null || localOf == null)
+		{
+			return null;
+		}
+		int rows = rowLocal.Length;
+		int[] rowOfLocal = new int[region.VertIdx.Length];
+		for (int i = 0; i < rowOfLocal.Length; i++)
+		{
+			rowOfLocal[i] = -1;
+		}
+		Vector3[] anchor = new Vector3[rows];
+		bool[] bound = new bool[rows];
+		bool[] rides = new bool[rows];
+		for (int r = 0; r < rows; r++)
+		{
+			if (rowLocal[r] >= 0 && rowLocal[r] < rowOfLocal.Length)
+			{
+				rowOfLocal[rowLocal[r]] = r;
+			}
+			int a = bv0[r];
+			int b = bv1[r];
+			int c = bv2[r];
+			if (a < 0 || b < 0 || c < 0 || a >= bodyPos.Length || b >= bodyPos.Length || c >= bodyPos.Length)
+			{
+				continue;
+			}
+			anchor[r] = bodyPos[a] * region.ClothFollowW0[r] + bodyPos[b] * region.ClothFollowW1[r] + bodyPos[c] * region.ClothFollowW2[r];
+			bound[r] = true;
+			rides[r] = ClothBoundShareRaw(region, r) > 0f;
+		}
+		float slack = SbUnits.Len(0.001f);
+		bool[] seam = new bool[rows];
+		int seams = 0;
+		for (int t = 0; t + 2 < clothTris.Length; t += 3)
+		{
+			for (int e = 0; e < 3; e++)
+			{
+				int va = clothTris[t + e];
+				int vb = clothTris[t + (e + 1) % 3];
+				if (va < 0 || vb < 0 || va >= clothPos.Length || vb >= clothPos.Length || !localOf.TryGetValue(va, out var la) || !localOf.TryGetValue(vb, out var lb) || la < 0 || lb < 0 || la >= rowOfLocal.Length || lb >= rowOfLocal.Length)
+				{
+					continue;
+				}
+				int ra = rowOfLocal[la];
+				int rb = rowOfLocal[lb];
+				if (ra < 0 || rb < 0 || !bound[ra] || !bound[rb] || (!rides[ra] && !rides[rb]))
+				{
+					continue;
+				}
+				if ((anchor[ra] - anchor[rb]).magnitude > 1.5f * (clothPos[va] - clothPos[vb]).magnitude + slack)
+				{
+					if (!seam[ra])
+					{
+						seam[ra] = true;
+						seams++;
+					}
+					if (!seam[rb])
+					{
+						seam[rb] = true;
+						seams++;
+					}
+				}
+			}
+		}
+		if (seams == 0)
+		{
+			return null;
+		}
+		float reach = SbUnits.Len(0.025f);
+		Vector3[] seamPos = new Vector3[seams];
+		int n = 0;
+		for (int r = 0; r < rows; r++)
+		{
+			if (seam[r])
+			{
+				seamPos[n++] = clothPos[region.VertIdx[rowLocal[r]]];
+			}
+		}
+		Dictionary<long, List<int>> hash = BuildSpatialHash(seamPos, reach);
+		float[] fade = new float[rows];
+		for (int r = 0; r < rows; r++)
+		{
+			fade[r] = 1f;
+			if (!rides[r])
+			{
+				continue;
+			}
+			Vector3 p = clothPos[region.VertIdx[rowLocal[r]]];
+			int cx = Mathf.FloorToInt(p.x / reach);
+			int cy = Mathf.FloorToInt(p.y / reach);
+			int cz = Mathf.FloorToInt(p.z / reach);
+			float best = reach * reach;
+			for (int dx = -1; dx <= 1; dx++)
+			{
+				for (int dy = -1; dy <= 1; dy++)
+				{
+					for (int dz = -1; dz <= 1; dz++)
+					{
+						if (!hash.TryGetValue(CellKey(cx + dx, cy + dy, cz + dz), out var cell))
+						{
+							continue;
+						}
+						for (int k = 0; k < cell.Count; k++)
+						{
+							float d2 = (seamPos[cell[k]] - p).sqrMagnitude;
+							if (d2 < best)
+							{
+								best = d2;
+							}
+						}
+					}
+				}
+			}
+			float x = Mathf.Sqrt(best) / reach;
+			fade[r] = x * x * (3f - 2f * x);
+		}
+		return fade;
+	}
+
+	/// <summary>What takes a garment row from the body field to the skin it
+	/// is bound to: the shown motion of its three corners less the field, by
+	/// ClothBoundShare. A tight garment moves with its own skin, whole: the
+	/// field is an average over everything within Clothes reach - around a
+	/// breast, the still torso too - so it carries a garment only part of
+	/// the way of a breast pushed aside (two thirds at a reach of 25 cm) and
+	/// slides it over the skin. The floors measure a garment point
+	/// from the plane of its bound triangle, and a point that slid off a
+	/// small steep one - a nipple's - is taken for inside the skin and pushed
+	/// out into a ridge.</summary>
+	private static Vector3 ClothBoundDelta(SbSkinRegion region, int j, SbSkinApplier body, Vector3 field)
+	{
+		float share = ClothBoundShare(region, j);
+		if (!(share > 0f))
+		{
+			return Vector3.zero;
+		}
+		int[] v2l = body.VertToLocalIdxArr;
+		Vector3[] shown = body.LastDispWorldAtVert;
+		float x = 0f;
+		float y = 0f;
+		float z = 0f;
+		AccumBodyDispF(ref x, ref y, ref z, region.ClothFollowBodyVert0[j], region.ClothFollowW0[j], v2l, shown);
+		AccumBodyDispF(ref x, ref y, ref z, region.ClothFollowBodyVert1[j], region.ClothFollowW1[j], v2l, shown);
+		AccumBodyDispF(ref x, ref y, ref z, region.ClothFollowBodyVert2[j], region.ClothFollowW2[j], v2l, shown);
+		Vector3[] fine = (body.ContactClothOn ? body.ContactFineAtVert : null);
+		if (fine != null)
+		{
+			AccumBodyDispF(ref x, ref y, ref z, region.ClothFollowBodyVert0[j], region.ClothFollowW0[j], v2l, fine);
+			AccumBodyDispF(ref x, ref y, ref z, region.ClothFollowBodyVert1[j], region.ClothFollowW1[j], v2l, fine);
+			AccumBodyDispF(ref x, ref y, ref z, region.ClothFollowBodyVert2[j], region.ClothFollowW2[j], v2l, fine);
+		}
+		return new Vector3((x - field.x) * share, (y - field.y) * share, (z - field.z) * share);
+	}
+
 	private static void ClothRowsPush(SbClothRows rows, SbSkinApplier body, SbSkinRegion region, SbOriginalMeshData clothOrig, int from, int to)
 	{
 		int[] clothPushSample = region.ClothPushSample;
@@ -707,27 +1054,22 @@ internal static class SbSkin
 			{
 				continue;
 			}
+			float rideKeep = ((region.ClothFollowGap0 != null) ? ClothRideKeep((vector - (a * num4 + b2 * num5 + c * num6)).magnitude - region.ClothFollowGap0[num]) : 1f);
 			a += da;
 			b2 += db;
 			c += dc;
-			Vector3 vector2 = Vector3.zero;
 			if (body.ContactClothOn)
 			{
 				ContactSkinShown(body, region, num, ref a, ref b2, ref c, ref da, ref db, ref dc);
-				vector2 = ContactClothDelta(rows, region, num, body);
 			}
 			Vector3 vector3 = Vector3.Cross(b2 - a, c - a);
 			float magnitude2 = vector3.magnitude;
 			if (!(magnitude2 < 1E-12f))
 			{
 				vector3 *= region.ClothFollowNSign / magnitude2;
-				Vector3 vector4 = ClothRowsField(rows, region, num, lastDispWorldAtVert);
+				Vector3 vector4 = (rows.Ready ? rows.Field[num] : ClothRowsField(rows, region, num, lastDispWorldAtVert));
+				vector4 += (rows.Ready ? rows.Delta[num] : ClothBoundDelta(region, num, body, vector4)) * rideKeep;
 				Vector3 vector5 = vector + vector4;
-				if (body.ContactClothOn)
-				{
-					vector4 += vector2;
-					vector5 += vector2;
-				}
 				Vector3 vector6 = ClothTightMove(region, num, vector4, vector3, da, db, dc, num4, num5, num6);
 				if (num3 > 0f)
 				{
@@ -753,8 +1095,9 @@ internal static class SbSkin
 		}
 	}
 
-	private static float ClothRowsGapFade(SbClothRows rows, SbSkinRegion region, SbOriginalMeshData clothOrig, int j, int li, int meshV)
+	private static float ClothRowsGapFade(SbClothRows rows, SbSkinRegion region, SbOriginalMeshData clothOrig, int j, int li, int meshV, out float over)
 	{
+		over = 0f;
 		Vector3 zero = Vector3.zero;
 		float num = 0f;
 		Vector3[][] caches = rows.Caches;
@@ -783,6 +1126,7 @@ internal static class SbSkin
 			return 1f;
 		}
 		float num5 = (region.AskinCache[li].MultiplyPoint3x4(clothOrig.Vertices[meshV]) - zero / num).magnitude - region.ClothFollowGap0[j];
+		over = num5;
 		float num6 = region.ClothFollowDistance * (1f / 3f);
 		if (num5 <= num6)
 		{
@@ -808,6 +1152,7 @@ internal static class SbSkin
 		bool[] pushes = sbClothRows.Pushes;
 		bool contactClothOn = bodyApplier.ContactClothOn;
 		Vector3[] bodyDisp = (contactClothOn ? bodyApplier.ContactShownDisp : lastDispWorldAtVert);
+		bool ready = sbClothRows.Ready;
 		for (int i = start; i < end; i++)
 		{
 			if (clothFollowSkip != null && clothFollowSkip[i])
@@ -816,11 +1161,14 @@ internal static class SbSkin
 			}
 			int num = clothFollowLocalIdx[i];
 			int num2 = region.VertIdx[num];
-			Vector3 vector = ClothRowsField(sbClothRows, region, i, lastDispWorldAtVert);
-			if (contactClothOn)
+			Vector3 vector = (ready ? sbClothRows.Field[i] : ClothRowsField(sbClothRows, region, i, lastDispWorldAtVert));
+			float num9 = region.ClothFollowT[i];
+			float over = 0f;
+			if (region.ClothFollowGap0 != null)
 			{
-				vector += ContactClothDelta(sbClothRows, region, i, bodyApplier);
+				num9 *= ClothRowsGapFade(sbClothRows, region, clothOrig, i, num, num2, out over);
 			}
+			vector += (ready ? sbClothRows.Delta[i] : ClothBoundDelta(region, i, bodyApplier, vector)) * ClothRideKeep(over);
 			if (anyPush)
 			{
 				float num3 = 0f;
@@ -840,11 +1188,6 @@ internal static class SbSkin
 					}
 				}
 				vector += new Vector3(num3, num4, num5) * region.ClothCoverage[i];
-			}
-			float num9 = region.ClothFollowT[i];
-			if (region.ClothFollowGap0 != null)
-			{
-				num9 *= ClothRowsGapFade(sbClothRows, region, clothOrig, i, num, num2);
 			}
 			num9 *= ContactArmKeepOf(bodyApplier, region, i);
 			Vector3 vector3 = vector * num9;
@@ -954,6 +1297,10 @@ internal static class SbSkin
 		}
 		body.ContactClothOn = false;
 		body.ContactShownMax = 0f;
+		// The time this clothes pass stands for (SbSkinApplier.ClothClock).
+		double clothDt = (body.ClothClockAt < 0.0) ? 0.0 : (body.ClothClock - body.ClothClockAt);
+		body.ClothClockAt = body.ClothClock;
+		body.ClothPassDt = (float)Math.Max(0.0, Math.Min(0.25, clothDt));
 		if (!body.Built || body.LastDispWorldAtVert == null || body.ContactDispAtVert == null || body.VertToLocalIdxArr == null)
 		{
 			ContactArmKeepStep(body);
@@ -995,7 +1342,7 @@ internal static class SbSkin
 				}
 			}
 		}
-		bool flag = SbContactFine.On && SbContactRefineMesh.ShowFine;
+		bool flag = SbContactRefineMesh.ShowFine;
 		for (int k = 0; k < body.Regions.Count && flag; k++)
 		{
 			SbSkinRegion sbSkinRegion2 = body.Regions[k];
@@ -1037,22 +1384,6 @@ internal static class SbSkin
 				}
 			}
 		}
-		for (int m = 0; m < _clothAppliersThisFrame.Count; m++)
-		{
-			SbSkinApplier sbSkinApplier = _clothAppliersThisFrame[m];
-			if (sbSkinApplier == null)
-			{
-				continue;
-			}
-			for (int n = 0; n < sbSkinApplier.Regions.Count; n++)
-			{
-				SbSkinRegion sbSkinRegion3 = sbSkinApplier.Regions[n];
-				if (sbSkinRegion3 != null && sbSkinRegion3.ClothNodeDisp != null && (sbSkinRegion3.ContactNodeDisp == null || sbSkinRegion3.ContactNodeDisp.Length != sbSkinRegion3.ClothNodeDisp.Length))
-				{
-					sbSkinRegion3.ContactNodeDisp = new Vector3[sbSkinRegion3.ClothNodeDisp.Length];
-				}
-			}
-		}
 		float num7 = 0f;
 		for (int num8 = 0; num8 < num; num8++)
 		{
@@ -1077,9 +1408,10 @@ internal static class SbSkin
 		ContactArmKeepStep(body);
 	}
 
+	/// <summary>The garment's arm hold fades in or out over 0.13 s.</summary>
 	private static void ContactArmKeepStep(SbSkinApplier body)
 	{
-		float num = 0.125f;
+		float num = 7.5f * body.ClothPassDt;
 		float contactArmKeepT = body.ContactArmKeepT;
 		body.ContactArmKeepT = (body.ContactClothOn ? Mathf.Min(1f, contactArmKeepT + num) : Mathf.Max(0f, contactArmKeepT - num));
 	}
@@ -1173,94 +1505,6 @@ internal static class SbSkin
 			return text.Contains("_little0");
 		}
 		return true;
-	}
-
-	private static Vector3 ContactClothDelta(SbClothRows rows, SbSkinRegion region, int j, SbSkinApplier body)
-	{
-		if (region.ClothNbrStart == null || region.ClothFollowS0 == null)
-		{
-			return Vector3.zero;
-		}
-		float num = region.ClothFollowS0[j];
-		float num2 = 1f;
-		if (!(num > 0f))
-		{
-			num2 = ClothInsideOn(num);
-			if (!(num2 > 0f))
-			{
-				return Vector3.zero;
-			}
-		}
-		else
-		{
-			float num3 = SbUnits.Len(0.008f);
-			float num4 = SbUnits.Len(0.025f);
-			if (num >= num4)
-			{
-				return Vector3.zero;
-			}
-			if (num > num3)
-			{
-				float num5 = (num4 - num) / (num4 - num3);
-				num2 = num5 * num5 * (3f - 2f * num5);
-			}
-		}
-		int[] vertToLocalIdxArr = body.VertToLocalIdxArr;
-		Vector3[] contactDispAtVert = body.ContactDispAtVert;
-		Vector3[] contactFineAtVert = body.ContactFineAtVert;
-		float x = 0f;
-		float y = 0f;
-		float z = 0f;
-		AccumBodyDispF(ref x, ref y, ref z, region.ClothFollowBodyVert0[j], region.ClothFollowW0[j], vertToLocalIdxArr, contactDispAtVert);
-		AccumBodyDispF(ref x, ref y, ref z, region.ClothFollowBodyVert1[j], region.ClothFollowW1[j], vertToLocalIdxArr, contactDispAtVert);
-		AccumBodyDispF(ref x, ref y, ref z, region.ClothFollowBodyVert2[j], region.ClothFollowW2[j], vertToLocalIdxArr, contactDispAtVert);
-		AccumBodyDispF(ref x, ref y, ref z, region.ClothFollowBodyVert0[j], region.ClothFollowW0[j], vertToLocalIdxArr, contactFineAtVert);
-		AccumBodyDispF(ref x, ref y, ref z, region.ClothFollowBodyVert1[j], region.ClothFollowW1[j], vertToLocalIdxArr, contactFineAtVert);
-		AccumBodyDispF(ref x, ref y, ref z, region.ClothFollowBodyVert2[j], region.ClothFollowW2[j], vertToLocalIdxArr, contactFineAtVert);
-		float x2 = 0f;
-		float y2 = 0f;
-		float z2 = 0f;
-		if (rows != null)
-		{
-			int[] nbrLocal = rows.NbrLocal;
-			float[] nbrW = rows.NbrW;
-			int i = rows.NbrStart[j];
-			for (int num6 = rows.NbrStart[j + 1]; i < num6; i++)
-			{
-				float num7 = nbrW[i];
-				Vector3 vector = contactDispAtVert[nbrLocal[i]];
-				x2 += vector.x * num7;
-				y2 += vector.y * num7;
-				z2 += vector.z * num7;
-			}
-		}
-		else
-		{
-			int[] clothNbrVert = region.ClothNbrVert;
-			float[] clothNbrW = region.ClothNbrW;
-			int k = region.ClothNbrStart[j];
-			for (int num8 = region.ClothNbrStart[j + 1]; k < num8; k++)
-			{
-				AccumBodyDispF(ref x2, ref y2, ref z2, clothNbrVert[k], clothNbrW[k], vertToLocalIdxArr, contactDispAtVert);
-			}
-		}
-		if (region.ClothNodeRowStart != null && region.ContactNodeDisp != null)
-		{
-			Vector3[] contactNodeDisp = region.ContactNodeDisp;
-			int[] clothNodeRowRef = region.ClothNodeRowRef;
-			float[] clothNodeRowW = region.ClothNodeRowW;
-			int l = region.ClothNodeRowStart[j];
-			for (int num9 = region.ClothNodeRowStart[j + 1]; l < num9; l++)
-			{
-				float num10 = clothNodeRowW[l];
-				Vector3 vector2 = contactNodeDisp[clothNodeRowRef[l]];
-				x2 += vector2.x * num10;
-				y2 += vector2.y * num10;
-				z2 += vector2.z * num10;
-			}
-		}
-		float num11 = num2;
-		return new Vector3((x - x2) * num11, (y - y2) * num11, (z - z2) * num11);
 	}
 
 	private static void AccumBodyDispF(ref float x, ref float y, ref float z, int bodyVert, float w, int[] bodyVertToLocal, Vector3[] bodyDisp)
@@ -1654,7 +1898,7 @@ internal static class SbSkin
 			}
 		}
 		StringBuilder stringBuilder = new StringBuilder();
-		stringBuilder.Append("[SoftBody] ").Append(pb.Bulk.GroupKey).Append(" v4 shell build: particles=")
+		stringBuilder.Append("[SoftBody] ").Append(pb.Bulk.GroupKey).Append(" shell build: particles=")
 			.Append(shell.Count);
 		stringBuilder.Append(" edges=").Append(shell.EdgeCount).Append(" neighbour links=")
 			.Append((shell.NbrList != null) ? shell.NbrList.Length : 0)
@@ -2155,7 +2399,7 @@ internal static class SbSkin
 		}
 		if (!applier.IsCloth)
 		{
-			SbMain.LogDetail("[SoftBody] parallel table build: " + ((applier.Smr != null) ? applier.Smr.name : "?") + " written vertices=" + num + " vertex->adjacent triangle entries=" + num5 + " worker threads=" + SbWorkers.WorkerCount + "(+1 main) | v4: Morph CSR / surface relaxation (red-black Gauss-Seidel) / region membership table were removed and replaced with barycentric interpolation of the shell displacement (ShellCsr)");
+			SbMain.LogDetail("[SoftBody] parallel table build: " + ((applier.Smr != null) ? applier.Smr.name : "?") + " written vertices=" + num + " vertex->adjacent triangle entries=" + num5 + " worker threads=" + SbWorkers.WorkerCount + "(+1 main) | the shell displacement reaches the skin by barycentric interpolation (ShellCsr)");
 		}
 		return true;
 	}
@@ -2423,7 +2667,7 @@ internal static class SbSkin
 				num29++;
 			}
 		}
-		SbMain.LogDetail("[SoftBody] v4 s3 transfer table (ShellCsr): " + ((applier.Smr != null) ? applier.Smr.name : "?") + " written vertices=" + num + " of which bound to shell=" + num30 + " entries=" + num27 + "(avg=" + ((num30 > 0) ? ((float)num27 / (float)num30).ToString("F2") : "0") + "/vertex. 1 region=3 entries by default) seam-copied vertices=" + num5 + "(field from twin=" + num12 + ") | vertices bound to 2+ regions=" + num31 + " max weight sum=" + num32.ToString("F3") + "(region count of that vertex=" + num33 + ". One region contributes e(d)<=1)");
+		SbMain.LogDetail("[SoftBody] transfer table (ShellCsr): " + ((applier.Smr != null) ? applier.Smr.name : "?") + " written vertices=" + num + " of which bound to shell=" + num30 + " entries=" + num27 + "(avg=" + ((num30 > 0) ? ((float)num27 / (float)num30).ToString("F2") : "0") + "/vertex. 1 region=3 entries by default) seam-copied vertices=" + num5 + "(field from twin=" + num12 + ") | vertices bound to 2+ regions=" + num31 + " max weight sum=" + num32.ToString("F3") + "(region count of that vertex=" + num33 + ". One region contributes e(d)<=1)");
 	}
 
 	private static bool HeldByRegion(SbSkinApplier applier, int v)
@@ -2552,7 +2796,7 @@ internal static class SbSkin
 
 	private static void TickOwnerInner(SbChara owner)
 	{
-		if (owner == null || !SbMain.GloballyEnabled || owner.WritesSuspended || owner.BodySmr == null)
+		if (owner == null || !SbMain.GloballyEnabled || owner.WritesSuspended || owner.StudioSoftBodyHolds || owner.BodySmr == null)
 		{
 			return;
 		}
@@ -2582,7 +2826,7 @@ internal static class SbSkin
 			}
 		}
 		SbShellAsyncJob asyncJob = owner.AsyncJob;
-		if (asyncJob.Pending && asyncJob.AfterSolve != null && !asyncJob.IsDone && SbMain.FrameRateFirstOn && owner.JobLateSeconds + Time.deltaTime <= 0.1f)
+		if (asyncJob.Pending && asyncJob.AfterSolve != null && !asyncJob.IsDone && SbMain.FrameRateFirstOn && !SbClock.Capturing && owner.JobLateSeconds + 2f * Time.deltaTime <= SbClock.LongestLive)
 		{
 			owner.JobLateSeconds += Time.deltaTime;
 			owner.LiveLateFrames++;
@@ -2593,10 +2837,16 @@ internal static class SbSkin
 			return;
 		}
 		int stride = (SbPerfTune.StrideFar > 1 || SbPerfTune.StrideNear > 1) ? (IsSmallOnScreen(owner) ? SbPerfTune.StrideFar : SbPerfTune.StrideNear) : 1;
-		if (stride > 1 && owner.JobLateSeconds + Time.deltaTime <= 0.1f && (Time.frameCount + owner.FarPhase) % stride != 0)
+		if (stride > 1 && !owner.ContactLive && !SbClock.Capturing && owner.JobLateSeconds + 2f * Time.deltaTime <= SbClock.LongestLive && (Time.frameCount + owner.FarPhase) % stride != 0)
 		{
 			// Reduced rate: this frame keeps the last flesh (it rides with
-			// the bones); the next solve covers all the time since.
+			// the bones); the next solve covers all the time since. Not while
+			// a body touches it: a dent standing still every other frame
+			// under a moving hand trails it. Not while a recorder holds the
+			// clock (SbClock): every recorded frame shows its own solve. Not
+			// when the next solve's span (the time skipped, this frame and the
+			// next) would pass the longest one a solve takes: the rest would be
+			// lost and the flesh would move in slow motion at a low frame rate.
 			owner.JobLateSeconds += Time.deltaTime;
 			owner.LiveFarSkips++;
 			if (applier.SkinUnderSeenFrame == Time.frameCount - 1 && owner.BodySmr.isVisible)
@@ -2605,16 +2855,22 @@ internal static class SbSkin
 			}
 			return;
 		}
+		SbAllocProbe.Span partAt = SbAllocProbe.Open();
 		owner.JoinPendingShellJob("LateUpdate");
+		SbAllocProbe.Close(SbAllocProbe.Join, partAt);
 		if (WorkerHangFatal)
 		{
 			return;
 		}
 		owner.Pipe.InFlight = false;
 		owner.Pipe.Applied = false;
+		partAt = SbAllocProbe.Open();
 		ApplyPipelined(owner, applier, original);
+		SbAllocProbe.Close(SbAllocProbe.Apply, partAt);
+		owner.ContactLive = AnyTouched(applier);
 		float num = Time.deltaTime + owner.JobLateSeconds;
 		owner.JobLateSeconds = 0f;
+		applier.ClothClock += num;
 		bool isVisible = owner.BodySmr.isVisible;
 		if (isVisible != owner.LiveVisible)
 		{
@@ -2733,7 +2989,9 @@ internal static class SbSkin
 		SbShellSolver.PrepareFrame();
 		long contactAt = Stopwatch.GetTimestamp();
 		owner.PerfSeg[0] += SegMs(segAt, contactAt);
+		partAt = SbAllocProbe.Open();
 		SbCapsuleSnapshot sbCapsuleSnapshot = (_jobCaps = owner.CaptureContactSnapshot(num));
+		SbAllocProbe.Close(SbAllocProbe.Capture, partAt);
 		owner.PerfContactMs += (float)((double)(Stopwatch.GetTimestamp() - contactAt) * 1000.0 / (double)Stopwatch.Frequency);
 		owner.PerfSolves++;
 		owner.SolveTick++;
@@ -2745,11 +3003,18 @@ internal static class SbSkin
 		if (FrameJobPossible(owner, flag3, flag, flag4))
 		{
 			float realtimeSinceStartup3 = Time.realtimeSinceStartup;
+			partAt = SbAllocProbe.Open();
 			if (PipelineMeasure && owner.Pipe.Applied && owner.Pipe.Body == applier)
 			{
 				MeasureFrameJob(applier, original, num6);
 			}
 			FrameJobDispatch(owner, applier, original, num6, sbCapsuleSnapshot, num);
+			SbAllocProbe.Close(SbAllocProbe.Dispatch, partAt);
+			// Same frame waits only while the flesh changes (a touch that
+			// stands still shows the same body every frame, LastResultStill)
+			// and only for a job that fits (SameFrameFits). A recording waits
+			// for every job.
+			owner.SameFrameJob = (SbMain.ContactSameFrame && owner.ContactLive && !owner.LastResultStill && owner.SameFrameFits) || SbClock.Capturing;
 			owner.PerfFrameJobs++;
 			float realtimeSinceStartup4 = Time.realtimeSinceStartup;
 			owner.LastLateUpdateMs = (realtimeSinceStartup4 - realtimeSinceStartup) * 1000f;
@@ -2942,24 +3207,23 @@ internal static class SbSkin
 				}
 				num14 = Time.realtimeSinceStartup;
 				num5 += num14 - realtimeSinceStartup8;
-				bool flag10 = true;
-				if (!RunNormalsTangents(flag, applier, original, flag10))
+				if (!RunBodyNormals(flag, applier, original))
 				{
 					return;
 				}
 				num15 = Time.realtimeSinceStartup;
 				if (flag && SbMain.CfgThreadingVerify != null && SbMain.CfgThreadingVerify.Value)
 				{
-					VerifyAgainstSingleThread(applier, original, flag10);
+					VerifyAgainstSingleThread(applier, original);
 				}
 				num16 = Time.realtimeSinceStartup;
-				SbSoft.ApplyVerticesNormalsTangents(applier.Smr, original, applier.WorkVerts, applier.WorkNormals, flag10 ? applier.WorkTangents : null, recalcBounds: false);
+				SbSoft.ApplyVerticesNormalsTangents(applier.Smr, original, applier.WorkVerts, applier.WorkNormals, null, recalcBounds: false);
 				num17 = Time.realtimeSinceStartup;
 				if (SbShellSolver.BypassActive)
 				{
 					VerifyBypassAgainstPureSkin(owner, applier, original);
 				}
-				TickClothForOwner(owner, applier, original, flag10);
+				TickClothForOwner(owner, applier, original);
 				num18 = Time.realtimeSinceStartup;
 			}
 		}
@@ -3196,6 +3460,7 @@ internal static class SbSkin
 		bool[] array6 = new bool[shellRegionCount];
 		Vector3[][] array7 = new Vector3[shellRegionCount][];
 		SbVolumeMotion.Snapshot[] array8 = new SbVolumeMotion.Snapshot[shellRegionCount];
+		Vector4[] grids = new Vector4[shellRegionCount];
 		Vector3[][] array9 = new Vector3[shellRegionCount][];
 		bool[] array10 = new bool[shellRegionCount];
 		for (int i = 0; i < shellRegionCount; i++)
@@ -3210,6 +3475,7 @@ internal static class SbSkin
 			if (shell.VolumeActive && shell.Volume != null && shell.Volume.Motion != null)
 			{
 				array8[i] = shell.Volume.Motion.Save();
+				grids[i] = shell.Volume.GridState;
 				array9[i] = (Vector3[])shell.MorphD.Clone();
 				array10[i] = shell.MorphActive;
 			}
@@ -3238,6 +3504,7 @@ internal static class SbSkin
 			if (array8[m] != null)
 			{
 				shell2.Volume.Motion.Restore(array8[m]);
+				shell2.Volume.GridState = grids[m];
 				Array.Copy(array9[m], shell2.MorphD, shell2.Count);
 				shell2.MorphActive = array10[m];
 			}
@@ -3258,7 +3525,7 @@ internal static class SbSkin
 			}
 		}
 		owner.ShellThreadingVerified = true;
-		SbMain.Log.LogInfo("[SoftBody] v4 s6 thread check (once only): " + owner.name + " single-thread vs parallel shell particle position max diff=" + num.ToString("F6") + "mm(regions=" + shellRegionCount + ". Region jobs only touch their own region's arrays, so 0 is correct)");
+		SbMain.Log.LogInfo("[SoftBody] thread check (once only): " + owner.name + " single-thread vs parallel shell particle position max diff=" + num.ToString("F6") + "mm(regions=" + shellRegionCount + ". Region jobs only touch their own region's arrays, so 0 is correct)");
 	}
 
 	private static void UpdateExclusionMask(SbSkinApplier applier)
@@ -3363,8 +3630,8 @@ internal static class SbSkin
 	/// not the game's frames. With Balanced/Fast the flesh is solved only every
 	/// 2nd/3rd frame, on the character's own phase, and Time.frameCount % N
 	/// could then never fall on a solved frame: the clothes with little
-	/// following, the clothes' shading and the body's tangents would stay as
-	/// they are while the skin moves (skin through the jacket on Fast). A solve
+	/// following and the clothes' shading would stay as they are while the
+	/// skin moves (skin through the jacket on Fast). A solve
 	/// that covers several frames counts as that many.</summary>
 	private static bool EveryNthSolve(SbChara owner, int frames)
 	{
@@ -3375,11 +3642,6 @@ internal static class SbSkin
 		int stride = Math.Max(1, owner.SolveStride);
 		int solves = (frames + stride - 1) / stride;
 		return solves <= 1 || owner.SolveTick % solves == 0;
-	}
-
-	private static bool ShouldUpdateTangentsThisFrame(SbChara owner)
-	{
-		return EveryNthSolve(owner, (SbMain.CfgTangentUpdateInterval == null) ? 1 : SbMain.CfgTangentUpdateInterval.Value);
 	}
 
 	private static bool ShouldUpdateClothLowImpactThisFrame(SbChara owner)
@@ -3397,7 +3659,7 @@ internal static class SbSkin
 		return EveryNthSolve(owner, (SbMain.CfgClothUpdateInterval == null) ? 1 : SbMain.CfgClothUpdateInterval.Value);
 	}
 
-	private static void TickClothForOwner(SbChara owner, SbSkinApplier bodyApplier, SbOriginalMeshData bodyOrig, bool doTangents)
+	private static void TickClothForOwner(SbChara owner, SbSkinApplier bodyApplier, SbOriginalMeshData bodyOrig)
 	{
 		SbSkinPipe pipe = owner.Pipe;
 		bool flag = ClothPrepare(owner, pipe) && ClothCompute(pipe, bodyApplier, inFrame: true);
@@ -3407,7 +3669,7 @@ internal static class SbSkin
 		}
 		if (SkinUnderCloth(bodyApplier, bodyOrig, flag, pipe.ClothParWorkers))
 		{
-			SbSoft.ApplyVerticesNormalsTangents(bodyApplier.Smr, bodyOrig, bodyApplier.WorkVerts, SkinUnderFineWrite ? bodyApplier.WorkNormals : null, (SkinUnderFineWrite && doTangents) ? bodyApplier.WorkTangents : null, recalcBounds: false);
+			SbSoft.ApplyVerticesNormalsTangents(bodyApplier.Smr, bodyOrig, bodyApplier.WorkVerts, SkinUnderFineWrite ? bodyApplier.WorkNormals : null, null, recalcBounds: false);
 		}
 		pipe.ClearCloth();
 	}
@@ -3435,8 +3697,20 @@ internal static class SbSkin
 		for (int i = 0; i < owner.ClothSmrs.Count; i++)
 		{
 			SkinnedMeshRenderer skinnedMeshRenderer = owner.ClothSmrs[i];
-			if (skinnedMeshRenderer == null || !skinnedMeshRenderer.enabled || !skinnedMeshRenderer.gameObject.activeInHierarchy)
+			if (skinnedMeshRenderer == null)
 			{
+				continue;
+			}
+			if (!skinnedMeshRenderer.enabled || !skinnedMeshRenderer.gameObject.activeInHierarchy)
+			{
+				// A garment hidden in mid-swing goes back to the game's shape at
+				// once: the follow does not run on it while it is hidden, and it
+				// may be shown again on a body at rest, where no pass runs either.
+				SbSkinApplier hidden = GetApplier(skinnedMeshRenderer);
+				if (hidden != null && hidden.Built && hidden.LastMaxDispMm > 0f)
+				{
+					RestoreApplierToOrigAndApply(hidden, SbSoft.GetOriginal(skinnedMeshRenderer));
+				}
 				continue;
 			}
 			SbSkinApplier applier = GetApplier(skinnedMeshRenderer);
@@ -3537,6 +3811,11 @@ internal static class SbSkin
 		if (bodyApplier != null && bodyApplier.Built)
 		{
 			RunClothPrep(bodyApplier, nodes: true, pipe.ClothParWorkers);
+			if (WorkerHangFatal)
+			{
+				return false;
+			}
+			RunClothField(bodyApplier, pipe.ClothParWorkers);
 			if (WorkerHangFatal)
 			{
 				return false;
@@ -3701,6 +3980,68 @@ internal static class SbSkin
 				sbSkinApplier.PerfAccumMs += pipe.ClothGarmentMs[i] + (float)((double)(Stopwatch.GetTimestamp() - timestamp) * 1000.0 / (double)Stopwatch.Frequency);
 				sbSkinApplier.PerfAccumFrames++;
 			}
+		}
+	}
+
+	/// <summary>A body touched one of the applier's parts in their last
+	/// solve, or a dent of it still shows (SbVolume.Touched).</summary>
+	private static bool AnyTouched(SbSkinApplier ap)
+	{
+		for (int i = 0; i < ap.Regions.Count; i++)
+		{
+			SbSkinRegion region = ap.Regions[i];
+			SbVolume volume = (region != null && !region.IsCloth && region.Shell != null) ? region.Shell.Volume : null;
+			if (volume != null && volume.Touched)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// <summary>Contact > Same frame, at the frame's end (SbFrameEnd, after
+	/// every character dispatched its job, so they solve side by side): each
+	/// touched character's job of this frame is joined and shown now, not
+	/// one frame later - the frame waits for it. Its next tick then finds
+	/// nothing to join or show.</summary>
+	/// <summary>Same frame waits for a character's job while it takes up to
+	/// this (ms, smoothed; SbChara.SameFrameFits)...</summary>
+	internal const float SameFrameFitMs = 5f;
+
+	/// <summary>...and stops waiting past this: a heavy touch (a breast's
+	/// fine contact takes 10-20 ms) is shown one frame later instead of
+	/// holding the frame for it.</summary>
+	internal const float SameFrameOverMs = 8f;
+
+	internal static void FinishSameFrameJobs()
+	{
+		List<SbChara> all = SbChara.LiveCharas;
+		for (int i = 0; i < all.Count; i++)
+		{
+			SbChara owner = all[i];
+			if (owner == null || !owner.SameFrameJob)
+			{
+				continue;
+			}
+			owner.SameFrameJob = false;
+			if (owner.BodySmr == null || !owner.AsyncJob.Pending)
+			{
+				continue;
+			}
+			owner.JoinPendingShellJob("same frame");
+			if (WorkerHangFatal)
+			{
+				return;
+			}
+			SbSkinApplier applier = GetApplier(owner.BodySmr);
+			SbOriginalMeshData original = SbSoft.GetOriginal(owner.BodySmr);
+			if (applier == null || !applier.Built || original == null)
+			{
+				continue;
+			}
+			owner.Pipe.InFlight = false;
+			owner.Pipe.Applied = false;
+			ApplyPipelined(owner, applier, original);
 		}
 	}
 
@@ -3944,9 +4285,6 @@ internal static class SbSkin
 		pipe.BodyWritten = false;
 		pipe.FrameJob = false;
 		pipe.SkinMs = 0f;
-		// Tangents every TangentUpdateInterval frames here too (on every
-		// frame they cost 1.5 ms of upload).
-		pipe.DoTangents = SbPerfTune.Tangents && ShouldUpdateTangentsThisFrame(owner);
 		if (bodyApplier.BodyNormals == null || !bodyApplier.BodyNormals.Matches(bodyApplier))
 		{
 			bodyApplier.BodyNormals = new SbSkinnedNormals(bodyApplier, bodyOrig);
@@ -4037,7 +4375,7 @@ internal static class SbSkin
 			}
 			long timestamp2 = Stopwatch.GetTimestamp();
 			pipe.TransferMs = (float)((double)(timestamp2 - timestamp) * num);
-			if (!RunNormalsTangents(pipe.Par, body, bodyOrig, pipe.DoTangents, pipe.BodyNormalsSnapped))
+			if (!RunBodyNormals(pipe.Par, body, bodyOrig, pipe.BodyNormalsSnapped))
 			{
 				return;
 			}
@@ -4072,6 +4410,7 @@ internal static class SbSkin
 			return;
 		}
 		pipe.Ready = false;
+		owner.LastResultStill = false;
 		long timestamp = Stopwatch.GetTimestamp();
 		SbShellAsyncJob asyncJob = owner.AsyncJob;
 		owner.LiveJobs++;
@@ -4081,6 +4420,12 @@ internal static class SbSkin
 		owner.LiveJobMapMs += asyncJob.AfterMs;
 		owner.LiveJobMs += asyncJob.SolveMs;
 		owner.PerfJobMs += asyncJob.SolveMs;
+		float jobMs = asyncJob.SolveMs;
+		owner.JobMsSmooth = (owner.JobMsSmooth > 0f) ? (owner.JobMsSmooth + (jobMs - owner.JobMsSmooth) * 0.25f) : jobMs;
+		if (owner.SameFrameFits ? (owner.JobMsSmooth > SameFrameOverMs) : (owner.JobMsSmooth <= SameFrameFitMs))
+		{
+			owner.SameFrameFits = !owner.SameFrameFits;
+		}
 		if (asyncJob.SolveMs > owner.LiveJobMaxMs)
 		{
 			owner.LiveJobMaxMs = asyncJob.SolveMs;
@@ -4096,10 +4441,12 @@ internal static class SbSkin
 			if (SameAsUploaded(bodyApplier))
 			{
 				owner.LiveUploadSkips++;
+				owner.LiveUploadSkipsWin++;
+				owner.LastResultStill = true;
 			}
 			else
 			{
-				if (SbSoft.ApplyVerticesNormalsTangents(bodyApplier.Smr, bodyOrig, bodyApplier.WorkVerts, bodyApplier.WorkNormals, pipe.DoTangents ? bodyApplier.WorkTangents : null, recalcBounds: false))
+				if (SbSoft.ApplyVerticesNormalsTangents(bodyApplier.Smr, bodyOrig, bodyApplier.WorkVerts, bodyApplier.WorkNormals, null, recalcBounds: false))
 				{
 					RememberUpload(bodyApplier);
 				}
@@ -4140,7 +4487,8 @@ internal static class SbSkin
 	/// pose) maps to the same vertices every frame; uploading them again costs
 	/// 3.6-6.4 ms of the main thread per character. Skipped when the
 	/// vertices did not change since this applier's last upload, the mesh is
-	/// the same one and nothing else wrote it, and no fine contact is shown.</summary>
+	/// the same one and nothing else wrote it, and no fine contact is shown
+	/// but one a resting breast holds.</summary>
 	private static bool SameAsUploaded(SbSkinApplier ap)
 	{
 		Vector3[] v = ap.WorkVerts;
@@ -4159,6 +4507,14 @@ internal static class SbSkin
 			SbSkinRegion region = ap.Regions[r];
 			if (region != null && (region.FineShown != null || (region.Shell != null && region.Shell.ContactShown)))
 			{
+				// A breast at rest under a settled touch (SbVolume.RestCheck)
+				// shows the same dent every frame: a still body as any other,
+				// compared below.
+				SbVolume volume = ((region.Shell != null) ? region.Shell.Volume : null);
+				if (volume != null && volume.Asleep)
+				{
+					continue;
+				}
 				// Fine contact also writes the mesh its own way: full uploads
 				// until a few frames after it is gone.
 				ap.ContactCooldown = 3;
@@ -4199,6 +4555,7 @@ internal static class SbSkin
 		Array.Copy(v, ap.UploadedVerts, v.Length);
 		ap.UploadedMesh = mesh;
 		ap.UploadedWrites = MfUnity.VertexWrites(mesh);
+		SbSoft.NoteUploaded(ap.Smr, ap.UploadedVerts);
 	}
 
 	/// <summary>The character is not in a close-up: its body is smaller than
@@ -4576,7 +4933,7 @@ internal static class SbSkin
 		}
 		StringBuilder stringBuilder = new StringBuilder();
 		int num = Mathf.Max(1, owner.StageFrameCount);
-		stringBuilder.Append("[SoftBody][Shell] ").Append(owner.name).Append(" v4 shell")
+		stringBuilder.Append("[SoftBody][Shell] ").Append(owner.name).Append(" shell")
 			.Append(" stage avg ms (10s window/")
 			.Append(num)
 			.Append(" frames)[skin=")
@@ -4603,7 +4960,7 @@ internal static class SbSkin
 			.Append(" Available=")
 			.Append(SbWorkers.Available)
 			.Append(")")
-			.Append(" v5 async (hang=")
+			.Append(" async (hang=")
 			.Append(SbShellAsync.HangDetected)
 			.Append(")")
 			.Append(" idle skip=")
@@ -4614,7 +4971,8 @@ internal static class SbSkin
 			SbTornStats sbTornStats = CountTornEdges(applier, original);
 			stringBuilder.Append(" tears (edge stretch >2x)=").Append(sbTornStats.Edges).Append(" edges/")
 				.Append(sbTornStats.Verts)
-				.Append(" vertices");
+				.Append(" vertices, faces turned over since the last line=")
+				.Append(System.Threading.Interlocked.Exchange(ref SbSkinnedNormals.FoldedFaces, 0));
 			if (sbTornStats.Edges > 0)
 			{
 				stringBuilder.Append(" [unbound=").Append(sbTornStats.Unbound).Append(" rescued=")
@@ -4721,7 +5079,7 @@ internal static class SbSkin
 		applier.VerifyMaxNormalDegInWindow = -1f;
 		applier.VerifyRan = false;
 		int num4 = ((applier.ShellEntryRegion != null) ? applier.ShellEntryRegion.Length : 0);
-		return " | v4 body mesh size: shell-bound vertices=" + num + " transfer entries=" + num4 + " written vertices=" + num2 + " AffectedTri=" + num3 + " normal-accumulated triangles (last frame. The parallel path is vertex-driven, so the count is cumulative = about 3x the single-thread path count)=" + applier.LastNormalTriangles + " tangent-accumulated triangles (last frame, counted as above)=" + applier.LastTangentTriangles + text + " seam duplicate groups=" + ((applier.SeamGroups != null) ? applier.SeamGroups.Length : 0) + " / synced vertices=" + applier.SeamDuplicateVertCount + " (only displacement and normals are welded. Tangents are not welded)";
+		return " | body mesh size: shell-bound vertices=" + num + " transfer entries=" + num4 + " written vertices=" + num2 + " AffectedTri=" + num3 + " normal-accumulated triangles (last frame. The parallel path is vertex-driven, so the count is cumulative = about 3x the single-thread path count)=" + applier.LastNormalTriangles + " tangent-accumulated triangles (last frame, counted as above)=" + applier.LastTangentTriangles + text + " seam duplicate groups=" + ((applier.SeamGroups != null) ? applier.SeamGroups.Length : 0) + " / synced vertices=" + applier.SeamDuplicateVertCount + " (only displacement and normals are welded. Tangents are not welded)";
 	}
 
 	internal static string DescribeClothPerf(SbChara owner, bool resetAccum)
@@ -4790,6 +5148,19 @@ internal static class SbSkin
 		if (!flag)
 		{
 			return null;
+		}
+		SbSkinApplier body = ((owner.BodySmr != null) ? GetApplier(owner.BodySmr) : null);
+		if (body != null && body.ClothFieldRows > 0)
+		{
+			stringBuilder.Append(" || garment field: rows walked ").Append((100.0 * (double)body.ClothFieldWalked / (double)body.ClothFieldRows).ToString("F1")).Append("% (the rest kept: their body areas did not change), body points read ")
+				.Append(body.ClothFieldPoints)
+				.Append(" in the window");
+			if (resetAccum)
+			{
+				body.ClothFieldRows = 0L;
+				body.ClothFieldWalked = 0L;
+				body.ClothFieldPoints = 0L;
+			}
 		}
 		return stringBuilder.ToString();
 	}
@@ -5716,7 +6087,13 @@ internal static class SbSkin
 		_redApplied[c] = appliedCount;
 	}
 
-	private static bool RunNormalsTangents(bool par, SbSkinApplier applier, SbOriginalMeshData orig, bool doTangents, bool snapped = false)
+	/// <summary>The body's normals for this solve. Its tangents stay the
+	/// mesh's own: a tangent turned with the surface would have to be
+	/// uploaded with every normal (1.5 ms a frame), and one turned on some
+	/// frames only steps against the normals - a normal map flickers while
+	/// the flesh moves. A garment's tangents turn with its normals, in the
+	/// same upload (ClothCompute).</summary>
+	private static bool RunBodyNormals(bool par, SbSkinApplier applier, SbOriginalMeshData orig, bool snapped = false)
 	{
 		if (applier.AffectedVertList == null || applier.AffectedVertList.Length == 0)
 		{
@@ -5732,12 +6109,12 @@ internal static class SbSkin
 			{
 				applier.ClothNormals = new SbSkinnedNormals(applier, orig);
 			}
-			return applier.ClothNormals.TryUpdate(applier, orig, doTangents, par);
+			return applier.ClothNormals.TryUpdate(applier, orig, tangents: true, par);
 		}
 		bool result;
 		if (snapped && applier.BodyNormals != null && applier.BodyNormals.Matches(applier))
 		{
-			result = applier.BodyNormals.RunStages(applier, orig, doTangents, par);
+			result = applier.BodyNormals.RunStages(applier, orig, tangents: false, par);
 		}
 		else
 		{
@@ -5745,13 +6122,13 @@ internal static class SbSkin
 			{
 				applier.BodyNormals = new SbSkinnedNormals(applier, orig);
 			}
-			result = applier.BodyNormals.TryUpdate(applier, orig, doTangents, par);
+			result = applier.BodyNormals.TryUpdate(applier, orig, tangents: false, par);
 		}
 		LastNrmPar = applier.BodyNormals.ParallelStages > 0;
 		return result;
 	}
 
-	private static void VerifyAgainstSingleThread(SbSkinApplier applier, SbOriginalMeshData orig, bool doTangents)
+	private static void VerifyAgainstSingleThread(SbSkinApplier applier, SbOriginalMeshData orig)
 	{
 		int num = applier.AffectedVertList.Length;
 		if (num > 0)
@@ -5768,7 +6145,7 @@ internal static class SbSkin
 				applier.VerifyNormals[i] = applier.WorkNormals[num2];
 			}
 			FinalizeApplier(applier, orig);
-			RecomputeNormalsTangentsSingle(applier, orig, doTangents);
+			RecomputeNormalsSingle(applier, orig);
 			CompareVerify(applier);
 			applier.VerifyRan = true;
 		}
@@ -5863,7 +6240,7 @@ internal static class SbSkin
 		}
 	}
 
-	private static void RecomputeNormalsTangentsSingle(SbSkinApplier applier, SbOriginalMeshData orig, bool doTangents)
+	private static void RecomputeNormalsSingle(SbSkinApplier applier, SbOriginalMeshData orig)
 	{
 		if (applier.AffectedVertList != null && applier.AffectedVertList.Length != 0 && orig != null && orig.HasNormals)
 		{
@@ -5871,7 +6248,7 @@ internal static class SbSkin
 			{
 				applier.BodyNormals = new SbSkinnedNormals(applier, orig);
 			}
-			applier.BodyNormals.Update(applier, orig, doTangents);
+			applier.BodyNormals.Update(applier, orig, tangents: false);
 		}
 	}
 
@@ -6284,8 +6661,16 @@ internal static class SbSkin
 		{
 			return SbClothBuildResult.Failed;
 		}
-		if (clothSmr.sharedMesh == null || !clothSmr.sharedMesh.isReadable)
+		if (clothSmr.sharedMesh == null || !MfUnity.Readable(clothSmr.sharedMesh))
 		{
+			if (clothSmr.sharedMesh != null && _unreadableSaid.Add(clothSmr.sharedMesh.GetInstanceID()))
+			{
+				if (_unreadableSaid.Count > 2048)
+				{
+					_unreadableSaid.Clear();
+				}
+				SbMain.Log.LogInfo("[SoftBody] " + clothSmr.name + ": the mesh '" + clothSmr.sharedMesh.name + "' cannot be read (Read/Write is off in the mod's import settings) - this garment does not follow the flesh");
+			}
 			return SbClothBuildResult.NotApplicable;
 		}
 		Stopwatch stopwatch = Stopwatch.StartNew();
@@ -6403,7 +6788,26 @@ internal static class SbSkin
 		return 1f - num2 * num2 * (3f - 2f * num2);
 	}
 
-	private static Vector3[] BodyCanonical(SkinnedMeshRenderer bodySmr, SbOriginalMeshData bodyOrig, List<SbSkinRegion> keep)
+	/// <summary>How far from the skin a garment point still rides it
+	/// (ClothBoundShareRaw), m: the reach a garment point's own skin is
+	/// looked for in (OwnSkinTriangle).</summary>
+	internal const float ClothRideFarM = 0.025f;
+
+	/// <summary>Up to this distance from the skin a garment point rides it
+	/// whole (ClothBoundShareRaw), m. Skin that lies this much nearer in the
+	/// bind pose is the point's own (BuildForClothSpatial, BindSkinUnder).</summary>
+	internal const float ClothRideNearM = 0.008f;
+
+	/// <summary>How far, in the bind pose, the skin points a garment
+	/// triangle's corners are bound to may lie from a skin point the triangle
+	/// holds (BindSkinUnder), m: a 6 cm triangle on a thigh stands 6 mm off
+	/// the skin between its corners; the other thigh's skin lies farther.</summary>
+	internal const float SkinUnderPatchM = 0.015f;
+
+	/// <summary>The body's vertices in the bind pose - the pose the garments
+	/// are modelled over it in, the limbs apart (ClothCanonical gives the
+	/// garment's points in the same space).</summary>
+	private static Vector3[] BodyBind(SkinnedMeshRenderer bodySmr, SbOriginalMeshData bodyOrig)
 	{
 		if (bodySmr == null || bodyOrig == null || bodyOrig.Vertices == null)
 		{
@@ -6416,6 +6820,79 @@ internal static class SbSkin
 		{
 			array[i] = localToWorldMatrix.MultiplyPoint3x4(vertices[i]);
 		}
+		return array;
+	}
+
+	/// <summary>The skin a garment point is modelled on: of the body
+	/// triangles within the ride's reach in the present pose, the one nearest
+	/// in the bind pose (bindDist). Where the limbs press together the
+	/// nearest skin of the present pose can be the other limb's; in the bind
+	/// pose, the limbs apart, the point's own skin is the nearer one.</summary>
+	private static bool OwnSkinTriangle(Vector3 p, Vector3 bindP, float reach, Vector3[] boxPos, Dictionary<long, List<int>> hash, float cell, List<int> boxVerts, int[] triStart, int[] triOf, int[] bt, Vector3[] bodyPos, Vector3[] bodyBind, out int tri, out Vector3 bary, out float dist, out float bindDist)
+	{
+		tri = -1;
+		bary = Vector3.zero;
+		dist = float.MaxValue;
+		bindDist = float.MaxValue;
+		// A triangle within reach has a corner within reach plus its longest
+		// edge: the body's triangles span up to 6 cm.
+		float span = reach + SbUnits.Len(0.06f);
+		float span2 = span * span;
+		int x0 = Mathf.FloorToInt((p.x - span) / cell);
+		int y0 = Mathf.FloorToInt((p.y - span) / cell);
+		int z0 = Mathf.FloorToInt((p.z - span) / cell);
+		int x1 = Mathf.FloorToInt((p.x + span) / cell);
+		int y1 = Mathf.FloorToInt((p.y + span) / cell);
+		int z1 = Mathf.FloorToInt((p.z + span) / cell);
+		for (int i = x0; i <= x1; i++)
+		{
+			for (int j = y0; j <= y1; j++)
+			{
+				for (int k = z0; k <= z1; k++)
+				{
+					if (!hash.TryGetValue(CellKey(i, j, k), out var value))
+					{
+						continue;
+					}
+					for (int l = 0; l < value.Count; l++)
+					{
+						int num = value[l];
+						if ((boxPos[num] - p).sqrMagnitude > span2)
+						{
+							continue;
+						}
+						for (int m = triStart[num]; m < triStart[num + 1]; m++)
+						{
+							int num2 = triOf[m];
+							Vector3 bary2;
+							float num3 = ClosestOnTriangle(p, bodyPos[bt[num2]], bodyPos[bt[num2 + 1]], bodyPos[bt[num2 + 2]], out bary2);
+							if (num3 > reach)
+							{
+								continue;
+							}
+							float num4 = ClosestOnTriangle(bindP, bodyBind[bt[num2]], bodyBind[bt[num2 + 1]], bodyBind[bt[num2 + 2]], out var _);
+							if (num4 < bindDist)
+							{
+								bindDist = num4;
+								dist = num3;
+								tri = num2;
+								bary = bary2;
+							}
+						}
+					}
+				}
+			}
+		}
+		return tri >= 0;
+	}
+
+	private static Vector3[] BodyCanonical(Vector3[] bodyBind, List<SbSkinRegion> keep)
+	{
+		if (bodyBind == null)
+		{
+			return null;
+		}
+		Vector3[] array = (Vector3[])bodyBind.Clone();
 		Vector3 vector = new Vector3(float.NaN, 0f, 0f);
 		foreach (SbSkinRegion item in keep)
 		{
@@ -6650,6 +7127,13 @@ internal static class SbSkin
 		float num = SbUnits.Len(0.008f);
 		float num2 = SbUnits.Len(0.005f);
 		float pushRadius = SbUnits.Len(0.015f);
+		// The body points a garment reads: one per 8 mm cell, past a reach of
+		// 12.8 cm one per reach / 16, so a row holds about as many as at 12.8
+		// cm however far it reaches (ClothSampleSpan); each weighs the area it
+		// stands for, so the rows' sums and confidence stay those of the 8 mm
+		// grid. The dent itself comes from the three nearest points (anchors).
+		float sampleCell = Math.Max(num, radius / ClothSampleSpan);
+		float sampleArea = (sampleCell / num) * (sampleCell / num);
 		Stopwatch stopwatch = Stopwatch.StartNew();
 		Vector3[] bodyPos = SkinAllNow(original);
 		Vector3[] clothPos = SkinAllNow(orig);
@@ -6685,7 +7169,7 @@ internal static class SbSkin
 				array[k] = list2.Count;
 				list2.Add(k);
 				Vector3 vector4 = bodyPos[k];
-				if (hashSet.Add(CellKey(Mathf.FloorToInt(vector4.x / num), Mathf.FloorToInt(vector4.y / num), Mathf.FloorToInt(vector4.z / num))))
+				if (hashSet.Add(CellKey(Mathf.FloorToInt(vector4.x / sampleCell), Mathf.FloorToInt(vector4.y / sampleCell), Mathf.FloorToInt(vector4.z / sampleCell))))
 				{
 					samples.Add(k);
 				}
@@ -6751,7 +7235,8 @@ internal static class SbSkin
 			}
 		}
 		int nc = cand.Count;
-		Vector3[] canonBody = BodyCanonical(bodyRegion.Smr, original, list);
+		Vector3[] bodyBind = BodyBind(bodyRegion.Smr, original);
+		Vector3[] canonBody = BodyCanonical(bodyBind, list);
 		Vector3[] canonCand = ((canonBody != null) ? ClothCanonical(bodyRegion.Smr, original, orig, cand) : null);
 		if (WorkerHangFatal)
 		{
@@ -6776,6 +7261,9 @@ internal static class SbSkin
 		float canonDrop = SbUnits.Len(0.15f);
 		float canonCut = 0.5f * (canonKeep + canonDrop);
 		int[] canonCut2 = new int[nc];
+		int[] ownSkinRow = new int[nc];
+		float rideFar = SbUnits.Len(ClothRideFarM);
+		float rideNear = SbUnits.Len(ClothRideNearM);
 		Vector3 canonNone = new Vector3(float.NaN, 0f, 0f);
 		int[] cTri = new int[nc];
 		Vector3[] cBary = new Vector3[nc];
@@ -6805,7 +7293,7 @@ internal static class SbSkin
 					for (int num94 = 0; num94 < list30.Count; num94++)
 					{
 						int num95 = samples[list30[num94]];
-						float num96 = Wendland(list31[num94] / radius);
+						float num96 = Wendland(list31[num94] / radius) * sampleArea;
 						if (canonSample != null)
 						{
 							float num97 = ClothCanonKeep(canonSample[list30[num94]], vector9, list31[num94], canonKeep, canonDrop);
@@ -6861,6 +7349,23 @@ internal static class SbSkin
 									vector10 = bary;
 								}
 							}
+						}
+					}
+					// A point that rides the skin rides the skin it is modelled on.
+					// Where the limbs press together the nearest skin can be the
+					// other limb's, and a point bound there goes with the other
+					// limb's flesh, torn out of its garment. The bind pose tells:
+					// skin within the ride's reach that lies clearly nearer there
+					// (ClothRideNearM) is the point's own, and it is bound to it.
+					if (num99 >= 0 && !(num98 > rideFar) && bodyBind != null && !float.IsNaN(vector9.x))
+					{
+						float num105 = ClosestOnTriangle(vector9, bodyBind[bt[num99]], bodyBind[bt[num99 + 1]], bodyBind[bt[num99 + 2]], out var _);
+						if (num105 > rideNear && OwnSkinTriangle(vector8, vector9, rideFar, boxPos, hash, nearCell, list2, triStart, triOf, bt, bodyPos, bodyBind, out var ownTri, out var ownBary, out var ownDist, out var ownBind) && ownBind + rideNear < num105)
+						{
+							num99 = ownTri;
+							vector10 = ownBary;
+							num98 = ownDist;
+							ownSkinRow[num90] = 1;
 						}
 					}
 					if (num99 >= 0)
@@ -7072,7 +7577,7 @@ internal static class SbSkin
 						Gather(clothPos[cand[num65]], samplePos, sampleHash, radius, list24, list25);
 						for (int num78 = 0; num78 < list24.Count; num78++)
 						{
-							float num79 = Wendland(list25[num78] / radius);
+							float num79 = Wendland(list25[num78] / radius) * sampleArea;
 							if (canonSample != null)
 							{
 								num79 *= ClothCanonKeep(canonSample[list24[num78]], canonCand[num65], list25[num78], canonKeep, canonDrop);
@@ -7387,12 +7892,13 @@ internal static class SbSkin
 		sbSkinRegion.ClothNbrW = list8.ToArray();
 		sbSkinRegion.ClothFollowS0 = rest;
 		sbSkinRegion.ClothFollowNSign = sign;
+		sbSkinRegion.ClothBoundFade = ClothBoundFadeOf(sbSkinRegion, orig.Triangles, clothPos, bodyPos);
 		sbSkinRegion.ClothCoverage = list9.ToArray();
 		sbSkinRegion.ClothTight = (flag ? list10.ToArray() : null);
 		double totalMilliseconds8 = stopwatch.Elapsed.TotalMilliseconds;
 		if (flag)
 		{
-			BindSkinUnder(sbSkinRegion, v2l, bt, bodyPos, list2, boxPos, triStart, triOf, cTri, sign, clothPos, orig.Vertices, orig.Triangles, list10, local, localCand);
+			BindSkinUnder(sbSkinRegion, v2l, bt, bodyPos, list2, boxPos, triStart, triOf, cTri, cBary, sign, clothPos, orig.Vertices, orig.Triangles, list10, local, localCand, bodyBind);
 			BuildClothTightNormals(sbSkinRegion, list10, localCand, cTri, bt, bodyPos, sign);
 		}
 		if (WorkerHangFatal)
@@ -7418,7 +7924,7 @@ internal static class SbSkin
 		double totalMilliseconds10 = stopwatch.Elapsed.TotalMilliseconds;
 		SbClothBuildResult result = FinishClothRegion(bulk, clothSmr, orig, sbSkinRegion, list19);
 		double totalMilliseconds11 = stopwatch.Elapsed.TotalMilliseconds;
-		ClothBuildPhases = "skin=" + totalMilliseconds.ToString("F0") + " prep=" + (totalMilliseconds2 - totalMilliseconds).ToString("F0") + " bind=" + (totalMilliseconds5 - totalMilliseconds2).ToString("F0") + "[anchors=" + (totalMilliseconds3 - totalMilliseconds2).ToString("F0") + " supports+nodes=" + (totalMilliseconds4 - totalMilliseconds3).ToString("F0") + " rows=" + (totalMilliseconds5 - totalMilliseconds4).ToString("F0") + "] push=" + (totalMilliseconds6 - totalMilliseconds5).ToString("F0") + " region=" + (totalMilliseconds10 - totalMilliseconds6).ToString("F0") + "[cache=" + (totalMilliseconds7 - totalMilliseconds6).ToString("F0") + " under=" + (totalMilliseconds9 - totalMilliseconds8).ToString("F0") + " (" + ((sbSkinRegion.SkinUnderBody != null) ? sbSkinRegion.SkinUnderBody.Length : 0) + ") " + (flag ? SkinUnderPhases : "") + "] finish=" + (totalMilliseconds11 - totalMilliseconds10).ToString("F0") + " (garment " + clothPos.Length + " / reach " + nc + " / follow " + i + " / body samples " + samples.Count + " / supports " + supports.Count + " / nodes " + nn + " / sleeve points left to the arms " + armLeft + " / entries " + list7.Count + "+" + list14.Count + "+" + list12.Count + ") canon=" + ((canonCand == null) ? "off" : (CountKnown(canonCand) + " known, " + CountSet(canonCut2) + " cut"));
+		ClothBuildPhases = "skin=" + totalMilliseconds.ToString("F0") + " prep=" + (totalMilliseconds2 - totalMilliseconds).ToString("F0") + " bind=" + (totalMilliseconds5 - totalMilliseconds2).ToString("F0") + "[anchors=" + (totalMilliseconds3 - totalMilliseconds2).ToString("F0") + " supports+nodes=" + (totalMilliseconds4 - totalMilliseconds3).ToString("F0") + " rows=" + (totalMilliseconds5 - totalMilliseconds4).ToString("F0") + "] push=" + (totalMilliseconds6 - totalMilliseconds5).ToString("F0") + " region=" + (totalMilliseconds10 - totalMilliseconds6).ToString("F0") + "[cache=" + (totalMilliseconds7 - totalMilliseconds6).ToString("F0") + " under=" + (totalMilliseconds9 - totalMilliseconds8).ToString("F0") + " (" + ((sbSkinRegion.SkinUnderBody != null) ? sbSkinRegion.SkinUnderBody.Length : 0) + ") " + (flag ? SkinUnderPhases : "") + "] finish=" + (totalMilliseconds11 - totalMilliseconds10).ToString("F0") + " (garment " + clothPos.Length + " / reach " + nc + " / follow " + i + " / body samples " + samples.Count + " / supports " + supports.Count + " / nodes " + nn + " / sleeve points left to the arms " + armLeft + " / entries " + list7.Count + "+" + list14.Count + "+" + list12.Count + ") canon=" + ((canonCand == null) ? "off" : (CountKnown(canonCand) + " known, " + CountSet(canonCut2) + " cut, " + CountSet(ownSkinRow) + " bound to their own skin past nearer skin"));
 		return result;
 	}
 
@@ -7514,6 +8020,10 @@ internal static class SbSkin
 		}
 	}
 
+	/// <summary>How many body sample cells span a garment's reach at most
+	/// (BuildClothRows' samples): 12.8 cm at the 8 mm cell.</summary>
+	private const float ClothSampleSpan = 16f;
+
 	private static float Wendland(float q)
 	{
 		if (q >= 1f)
@@ -7556,23 +8066,6 @@ internal static class SbSkin
 		if (clothNodeStart == null || clothNodeDisp == null || body == null || body.LastDispWorldAtVert == null)
 		{
 			return;
-		}
-		if (body.ContactClothOn && body.ContactDispAtVert != null && region.ContactNodeDisp != null && region.ContactNodeDisp.Length == clothNodeDisp.Length)
-		{
-			int[] vertToLocalIdxArr = body.VertToLocalIdxArr;
-			int[] clothNodeVert = region.ClothNodeVert;
-			float[] clothNodeW = region.ClothNodeW;
-			Vector3[] contactNodeDisp = region.ContactNodeDisp;
-			for (int i = from; i < to; i++)
-			{
-				Vector3 sum = Vector3.zero;
-				int j = clothNodeStart[i];
-				for (int num = clothNodeStart[i + 1]; j < num; j++)
-				{
-					AccumBodyDisp(ref sum, clothNodeVert[j], clothNodeW[j], vertToLocalIdxArr, body.ContactDispAtVert);
-				}
-				contactNodeDisp[i] = sum;
-			}
 		}
 		SbClothRows sbClothRows = ClothRowsFor(region, body);
 		if (sbClothRows != null)
@@ -7669,14 +8162,13 @@ internal static class SbSkin
 			{
 				continue;
 			}
+			float rideKeep = ((region.ClothFollowGap0 != null) ? ClothRideKeep((vector - (a * num4 + b2 * num5 + c * num6)).magnitude - region.ClothFollowGap0[num]) : 1f);
 			a += da;
 			b2 += db;
 			c += dc;
-			Vector3 vector2 = Vector3.zero;
 			if (body.ContactClothOn)
 			{
 				ContactSkinShown(body, region, num, ref a, ref b2, ref c, ref da, ref db, ref dc);
-				vector2 = ContactClothDelta(null, region, num, body);
 			}
 			Vector3 vector3 = Vector3.Cross(b2 - a, c - a);
 			float magnitude2 = vector3.magnitude;
@@ -7684,12 +8176,8 @@ internal static class SbSkin
 			{
 				vector3 *= region.ClothFollowNSign / magnitude2;
 				Vector3 vector4 = ClothField(region, num, vertToLocalIdxArr, lastDispWorldAtVert);
+				vector4 += ClothBoundDelta(region, num, body, vector4) * rideKeep;
 				Vector3 vector5 = vector + vector4;
-				if (body.ContactClothOn)
-				{
-					vector4 += vector2;
-					vector5 += vector2;
-				}
 				Vector3 vector6 = ClothTightMove(region, num, vector4, vector3, da, db, dc, num4, num5, num6);
 				if (num3 > 0f)
 				{
@@ -7819,8 +8307,9 @@ internal static class SbSkin
 		}
 	}
 
-	private static float ClothGapFade(SbSkinApplier body, SbSkinRegion region, SbOriginalMeshData clothOrig, int j, int li, int meshV)
+	private static float ClothGapFade(SbSkinApplier body, SbSkinRegion region, SbOriginalMeshData clothOrig, int j, int li, int meshV, out float over)
 	{
+		over = 0f;
 		Vector3 anchor = Vector3.zero;
 		float ws = 0f;
 		AddAnchorNow(ref anchor, ref ws, body, region.ClothFollowBodyVert0[j], region.ClothFollowW0[j]);
@@ -7831,6 +8320,7 @@ internal static class SbSkin
 			return 1f;
 		}
 		float num = (region.AskinCache[li].MultiplyPoint3x4(clothOrig.Vertices[meshV]) - anchor / ws).magnitude - region.ClothFollowGap0[j];
+		over = num;
 		float num2 = region.ClothFollowDistance * (1f / 3f);
 		if (num <= num2)
 		{
@@ -8050,6 +8540,390 @@ internal static class SbSkin
 		{
 			PrepareClothPush(_jobBodyApplier, _cpRegion[c], _cpOrig[c], _cpStart[c], _cpEnd[c]);
 		}
+	}
+
+	private static readonly Action<int> _clothFieldChunk = ClothFieldChunk;
+
+	private static SbClothRows[] _cfdRows = new SbClothRows[64];
+
+	private static SbSkinRegion[] _cfdRegion = new SbSkinRegion[64];
+
+	private static int[] _cfdStart = new int[64];
+
+	private static int[] _cfdEnd = new int[64];
+
+	private static bool[] _cfdKeep = new bool[64];
+
+	private static int[] _cfdWalked = new int[64];
+
+	private static long[] _cfdPoints = new long[64];
+
+	private static int _cfdCount;
+
+	private static ulong _cfdDirty;
+
+
+	private static SbSkinApplier _cfdBody;
+
+	/// <summary>
+	/// The garment field stage. Each garment row's body field and contact
+	/// share - a weighted sum over every body point within Clothes reach of
+	/// it, the bulk of a garment's cost - are made here once a frame
+	/// (ClothRowsField, ClothBoundDelta) and read by the push-out (ClothRowsPush) and the
+	/// follow (ClothRowsFollow), so neither walks the same points again. A
+	/// row keeps its values from the stage run before when none of the body
+	/// areas it reads changed since (the same numbers in, the same numbers
+	/// out): with a hand on a breast, the skirt and the shoes on the still
+	/// legs do not walk their body points at all.
+	/// </summary>
+	private static void RunClothField(SbSkinApplier body, bool workers)
+	{
+		_cfdCount = 0;
+		if (body == null || !body.Built || body.LastDispWorldAtVert == null || body.VertToLocalIdxArr == null)
+		{
+			return;
+		}
+		Vector3[] disp = body.LastDispWorldAtVert;
+		int n = disp.Length;
+		bool delta = body.ContactClothOn && body.ContactDispAtVert != null && body.ContactFineAtVert != null && body.ContactDispAtVert.Length == n && body.ContactFineAtVert.Length == n;
+		if (body.ClothAreaOf == null || body.ClothAreaOf.Length != n || body.ClothAreaSig != body.AskinTableSignature)
+		{
+			body.ClothAreaOf = ClothAreasOf(body, n);
+			body.ClothAreaSig = body.AskinTableSignature;
+			body.ClothSeenOk = false;
+		}
+		byte[] area = body.ClothAreaOf;
+		ulong dirty = ClothAreasChanged(body, disp, delta);
+		int lastRun = body.ClothFieldRun;
+		int run = lastRun + 1;
+		body.ClothFieldRun = run;
+		long total = 0L;
+		for (int g = 0; g < _clothAppliersThisFrame.Count; g++)
+		{
+			SbSkinApplier garment = _clothAppliersThisFrame[g];
+			for (int r = 0; r < garment.Regions.Count; r++)
+			{
+				SbSkinRegion region = garment.Regions[r];
+				SbClothRows rows = ((region.IsCloth && region.ClothNbrStart != null) ? ClothRowsFor(region, body) : null);
+				if (rows != null)
+				{
+					total += rows.NbrStart[rows.NbrStart.Length - 1];
+				}
+			}
+		}
+		if (total <= 0L)
+		{
+			return;
+		}
+		long slice = Math.Max(4096L, total / Math.Max(1, SbWorkers.ParallelWidth * 4));
+		for (int g = 0; g < _clothAppliersThisFrame.Count; g++)
+		{
+			SbSkinApplier garment = _clothAppliersThisFrame[g];
+			for (int r = 0; r < garment.Regions.Count; r++)
+			{
+				SbSkinRegion region = garment.Regions[r];
+				SbClothRows rows = ((region.IsCloth && region.ClothNbrStart != null) ? ClothRowsFor(region, body) : null);
+				if (rows == null)
+				{
+					continue;
+				}
+				int count = rows.NbrStart.Length - 1;
+				if (rows.Field == null || rows.Field.Length != count)
+				{
+					rows.Field = new Vector3[count];
+					rows.Delta = new Vector3[count];
+					rows.Areas = new ulong[count];
+					rows.AreasOf = null;
+					rows.Primed = false;
+				}
+				// A row keeps its values only from the run just before, made from
+				// the same areas and contact, and without nodes (their values are
+				// not tracked by area).
+				bool keep = rows.Primed && rows.LastRun == lastRun && rows.AreasOf == area && rows.DeltaOn == delta && region.ClothNodeRowStart == null;
+				rows.Ready = false;
+				int[] start = rows.NbrStart;
+				int from = 0;
+				while (from < count)
+				{
+					int to = from;
+					long sum = 0L;
+					while (to < count && (sum < slice || to == from))
+					{
+						sum += start[to + 1] - start[to] + 8;
+						to++;
+					}
+					if (_cfdCount >= _cfdRows.Length)
+					{
+						int size = _cfdRows.Length * 2;
+						Array.Resize(ref _cfdRows, size);
+						Array.Resize(ref _cfdRegion, size);
+						Array.Resize(ref _cfdStart, size);
+						Array.Resize(ref _cfdEnd, size);
+						Array.Resize(ref _cfdKeep, size);
+						Array.Resize(ref _cfdWalked, size);
+						Array.Resize(ref _cfdPoints, size);
+					}
+					_cfdRows[_cfdCount] = rows;
+					_cfdRegion[_cfdCount] = region;
+					_cfdStart[_cfdCount] = from;
+					_cfdEnd[_cfdCount] = to;
+					_cfdKeep[_cfdCount] = keep;
+					_cfdWalked[_cfdCount] = 0;
+					_cfdPoints[_cfdCount] = 0L;
+					_cfdCount++;
+					from = to;
+				}
+			}
+		}
+		_cfdBody = body;
+		_cfdDirty = dirty;
+		bool done = false;
+		if (workers && _cfdCount > 1 && total >= 20000L)
+		{
+			done = SbWorkers.Run(_clothFieldChunk, _cfdCount, out var error, out var hang);
+			if (!done)
+			{
+				HandleBatchResult("garment field", ok: false, error, hang);
+				if (WorkerHangFatal)
+				{
+					ClothFieldDrop(body);
+					return;
+				}
+			}
+		}
+		if (!done)
+		{
+			// A row the failed batch made already holds this frame's values;
+			// making it again gives the same.
+			for (int c = 0; c < _cfdCount; c++)
+			{
+				_cfdWalked[c] = 0;
+				_cfdPoints[c] = 0L;
+				ClothFieldChunk(c);
+			}
+		}
+		long rowsSeen = 0L;
+		long walked = 0L;
+		long points = 0L;
+		for (int c = 0; c < _cfdCount; c++)
+		{
+			SbClothRows rows = _cfdRows[c];
+			rows.Ready = true;
+			rows.Primed = true;
+			rows.LastRun = run;
+			rows.AreasOf = area;
+			rows.DeltaOn = delta;
+			rowsSeen += _cfdEnd[c] - _cfdStart[c];
+			walked += _cfdWalked[c];
+			points += _cfdPoints[c];
+			_cfdRows[c] = null;
+			_cfdRegion[c] = null;
+		}
+		body.ClothFieldRows += rowsSeen;
+		body.ClothFieldWalked += walked;
+		body.ClothFieldPoints += points;
+		_cfdBody = null;
+	}
+
+	private static void ClothFieldChunk(int c)
+	{
+		SbClothRows rows = _cfdRows[c];
+		SbSkinRegion region = _cfdRegion[c];
+		SbSkinApplier body = _cfdBody;
+		byte[] area = body.ClothAreaOf;
+		bool areas = rows.AreasOf != area;
+		bool keep = _cfdKeep[c];
+		ulong dirty = _cfdDirty;
+		Vector3[] disp = body.LastDispWorldAtVert;
+		int[] v2l = body.VertToLocalIdxArr;
+		int[] start = rows.NbrStart;
+		Vector3[] field = rows.Field;
+		Vector3[] share = rows.Delta;
+		ulong[] rowAreas = rows.Areas;
+		int walked = 0;
+		long points = 0L;
+		int end = _cfdEnd[c];
+		for (int j = _cfdStart[c]; j < end; j++)
+		{
+			if (areas)
+			{
+				rowAreas[j] = ClothRowAreas(rows, region, j, v2l, area);
+			}
+			if (keep && (rowAreas[j] & dirty) == 0UL)
+			{
+				continue;
+			}
+			Vector3 f = ClothRowsField(rows, region, j, disp);
+			field[j] = f;
+			share[j] = ClothBoundDelta(region, j, body, f);
+			walked++;
+			points += start[j + 1] - start[j];
+		}
+		_cfdWalked[c] = walked;
+		_cfdPoints[c] = points;
+	}
+
+	/// <summary>After a failed stage no row's values are kept.</summary>
+	private static void ClothFieldDrop(SbSkinApplier body)
+	{
+		for (int c = 0; c < _cfdCount; c++)
+		{
+			if (_cfdRows[c] != null)
+			{
+				_cfdRows[c].Ready = false;
+				_cfdRows[c].Primed = false;
+			}
+			_cfdRows[c] = null;
+			_cfdRegion[c] = null;
+		}
+		_cfdCount = 0;
+		body.ClothSeenOk = false;
+		_cfdBody = null;
+	}
+
+	/// <summary>The body areas a garment row reads: its body points and the
+	/// three corners it is bound to.</summary>
+	private static ulong ClothRowAreas(SbClothRows rows, SbSkinRegion region, int j, int[] v2l, byte[] area)
+	{
+		ulong bits = 0UL;
+		int[] local = rows.NbrLocal;
+		int end = rows.NbrStart[j + 1];
+		for (int i = rows.NbrStart[j]; i < end; i++)
+		{
+			bits |= 1UL << (int)area[local[i]];
+		}
+		bits |= ClothAreaBit(region.ClothFollowBodyVert0[j], v2l, area);
+		bits |= ClothAreaBit(region.ClothFollowBodyVert1[j], v2l, area);
+		return bits | ClothAreaBit(region.ClothFollowBodyVert2[j], v2l, area);
+	}
+
+	private static ulong ClothAreaBit(int v, int[] v2l, byte[] area)
+	{
+		if (v < 0 || v2l == null || v >= v2l.Length)
+		{
+			return 0UL;
+		}
+		int l = v2l[v];
+		if (l < 0 || l >= area.Length)
+		{
+			return 0UL;
+		}
+		return 1UL << (int)area[l];
+	}
+
+	/// <summary>The body areas whose motion, contact or fine contact changed
+	/// since the stage last read them (every area the first time, or when
+	/// the contact turns on or off), then keeps this frame's for the next.
+	/// Exact: a value counts as changed unless it is the same number.</summary>
+	private static ulong ClothAreasChanged(SbSkinApplier body, Vector3[] disp, bool contact)
+	{
+		int n = disp.Length;
+		byte[] area = body.ClothAreaOf;
+		bool all = !body.ClothSeenOk || body.ClothSeenContactOn != contact;
+		if (body.ClothSeenDisp == null || body.ClothSeenDisp.Length != n)
+		{
+			body.ClothSeenDisp = new Vector3[n];
+			all = true;
+		}
+		if (contact && (body.ClothSeenFine == null || body.ClothSeenFine.Length != n))
+		{
+			body.ClothSeenFine = new Vector3[n];
+			all = true;
+		}
+		ulong dirty = 0UL;
+		if (all)
+		{
+			dirty = ulong.MaxValue;
+		}
+		else
+		{
+			dirty = ClothChangedIn(disp, body.ClothSeenDisp, area, dirty);
+			if (contact)
+			{
+				dirty = ClothChangedIn(body.ContactFineAtVert, body.ClothSeenFine, area, dirty);
+			}
+		}
+		Array.Copy(disp, body.ClothSeenDisp, n);
+		if (contact)
+		{
+			Array.Copy(body.ContactFineAtVert, body.ClothSeenFine, n);
+		}
+		body.ClothSeenOk = true;
+		body.ClothSeenContactOn = contact;
+		return dirty;
+	}
+
+	private static ulong ClothChangedIn(Vector3[] now, Vector3[] seen, byte[] area, ulong dirty)
+	{
+		for (int l = 0; l < now.Length; l++)
+		{
+			Vector3 a = now[l];
+			Vector3 b = seen[l];
+			if (a.x != b.x || a.y != b.y || a.z != b.z)
+			{
+				dirty |= 1UL << (int)area[l];
+			}
+		}
+		return dirty;
+	}
+
+	/// <summary>The body's 64 areas: its points split in halves along the
+	/// longest side, six times, by where they are now. A point with no place
+	/// gets an area by its number - any split is exact, a close one only
+	/// keeps more rows.</summary>
+	private static byte[] ClothAreasOf(SbSkinApplier body, int n)
+	{
+		byte[] area = new byte[n];
+		Vector3[] pos = new Vector3[n];
+		int[] idx = new int[n];
+		int m = 0;
+		for (int l = 0; l < n; l++)
+		{
+			int r = ((body.AskinRegionOfVert != null && l < body.AskinRegionOfVert.Length) ? body.AskinRegionOfVert[l] : (-1));
+			int k = ((body.AskinLocalOfVert != null && l < body.AskinLocalOfVert.Length) ? body.AskinLocalOfVert[l] : (-1));
+			Vector3[] cache = ((r >= 0 && r < body.Regions.Count) ? body.Regions[r].PureSkinPosCache : null);
+			if (cache != null && k >= 0 && k < cache.Length)
+			{
+				pos[l] = cache[k];
+				idx[m++] = l;
+			}
+			else
+			{
+				area[l] = (byte)(l & 63);
+			}
+		}
+		ClothAreaSplit(idx, pos, new float[n], 0, m, 0, 0, area);
+		return area;
+	}
+
+	private static void ClothAreaSplit(int[] idx, Vector3[] pos, float[] key, int lo, int hi, int depth, int group, byte[] area)
+	{
+		if (depth == 6 || hi - lo < 2)
+		{
+			byte g = (byte)(group << (6 - depth));
+			for (int i = lo; i < hi; i++)
+			{
+				area[idx[i]] = g;
+			}
+			return;
+		}
+		Vector3 min = pos[idx[lo]];
+		Vector3 max = min;
+		for (int i = lo + 1; i < hi; i++)
+		{
+			min = Vector3.Min(min, pos[idx[i]]);
+			max = Vector3.Max(max, pos[idx[i]]);
+		}
+		Vector3 size = max - min;
+		int axis = ((size.x >= size.y && size.x >= size.z) ? 0 : ((size.y >= size.z) ? 1 : 2));
+		for (int i = lo; i < hi; i++)
+		{
+			key[i] = pos[idx[i]][axis];
+		}
+		Array.Sort(key, idx, lo, hi - lo);
+		int mid = lo + (hi - lo) / 2;
+		ClothAreaSplit(idx, pos, key, lo, mid, depth + 1, group * 2, area);
+		ClothAreaSplit(idx, pos, key, mid, hi, depth + 1, group * 2 + 1, area);
 	}
 
 	private static void RunClothPrep(SbSkinApplier bodyApplier, bool nodes, bool workers)
@@ -8345,10 +9219,13 @@ internal static class SbSkin
 			int num = clothFollowLocalIdx[i];
 			int num2 = region.VertIdx[num];
 			Vector3 sum = ClothField(region, i, vertToLocalIdxArr, lastDispWorldAtVert);
-			if (bodyApplier.ContactClothOn)
+			float num4 = region.ClothFollowT[i];
+			float over = 0f;
+			if (region.ClothFollowGap0 != null)
 			{
-				sum += ContactClothDelta(null, region, i, bodyApplier);
+				num4 *= ClothGapFade(bodyApplier, region, clothOrig, i, num, num2, out over);
 			}
+			sum += ClothBoundDelta(region, i, bodyApplier, sum) * ClothRideKeep(over);
 			Vector3[] clothPushRaw = region.ClothPushRaw;
 			int[] clothPushRef = region.ClothPushRef;
 			float[] clothPushW = region.ClothPushW;
@@ -8359,11 +9236,6 @@ internal static class SbSkin
 				zero += clothPushRaw[clothPushRef[j]] * clothPushW[j];
 			}
 			sum += zero * region.ClothCoverage[i];
-			float num4 = region.ClothFollowT[i];
-			if (region.ClothFollowGap0 != null)
-			{
-				num4 *= ClothGapFade(bodyApplier, region, clothOrig, i, num, num2);
-			}
 			num4 *= ContactArmKeepOf(bodyApplier, region, i);
 			Vector3 vector = sum * num4;
 			if (region.ClothTightNormal != null)
@@ -8573,7 +9445,21 @@ internal static class SbSkin
 		if (bulk.RegionId == 2)
 		{
 			int arm = SbGame.ArmSegmentOf(bulk.GroupKey);
-			matches = (arm != 0) ? SbGame.IsArmClothBone(name, bulk.IsLeft, arm) : SbGame.IsLowerClothBone(name, bulk.IsLeft);
+			if (arm != 0)
+			{
+				matches = SbGame.IsArmClothBone(name, bulk.IsLeft, arm);
+			}
+			else if (bulk.GroupKey == "Belly")
+			{
+				// A garment's belly: the part of it on the belly's own bones.
+				matches = SbGame.IsBellyBone(name);
+			}
+			else
+			{
+				// The lower body's garments; the belly's bones belong to the
+				// belly's region while that is on, as the skin does.
+				matches = SbGame.IsLowerClothBone(name, bulk.IsLeft) && !(bulk.Owner != null && bulk.Owner.BellyOwnsSkin && SbGame.IsBellyBone(name));
+			}
 		}
 	}
 
@@ -8798,7 +9684,11 @@ internal static class SbSkin
 		}
 	}
 
-	internal static SbLowerMeshInput LowerInput(SbOriginalMeshData orig)
+	/// <summary>The body as the lower-body lattices see it. With the belly
+	/// region on (bellyOwn), the belly's bones (SbGame.IsBellyBone) are left
+	/// out: their skin belongs to the belly's lattice, and no vertex is moved
+	/// by two lattices.</summary>
+	internal static SbLowerMeshInput LowerInput(SbOriginalMeshData orig, bool bellyOwn = false)
 	{
 		int num = orig.Vertices.Length;
 		int num2 = Math.Min(orig.Bones.Length, orig.Bindposes.Length);
@@ -8842,7 +9732,7 @@ internal static class SbSkin
 		for (int k = 0; k < num2; k++)
 		{
 			sbLowerMeshInput.BoneNames[k] = ((orig.Bones[k] != null) ? orig.Bones[k].name : null);
-			sbLowerMeshInput.LowerBones[k] = sbLowerMeshInput.BoneNames[k] != null && SbGame.IsLowerBodyBone(sbLowerMeshInput.BoneNames[k]);
+			sbLowerMeshInput.LowerBones[k] = sbLowerMeshInput.BoneNames[k] != null && SbGame.IsLowerBodyBone(sbLowerMeshInput.BoneNames[k]) && !(bellyOwn && SbGame.IsBellyBone(sbLowerMeshInput.BoneNames[k]));
 			Vector3 vector3 = orig.Bindposes[k].inverse.MultiplyPoint3x4(Vector3.zero);
 			sbLowerMeshInput.BoneOrigin[k] = new SbV3(vector3.x * lowerBindScale, vector3.y * lowerBindScale, vector3.z * lowerBindScale);
 		}
@@ -8879,15 +9769,18 @@ internal static class SbSkin
 		int num2 = -1;
 		float kneeExtend = 1f;
 		bool calf = segment != 0;
+		// The belly is one ring, its bones have no side.
+		string suffix = (SbGame.SegmentSided(segment) ? ("_" + text) : "");
 		string segName = (calf ? SbGame.SegmentName(segment) : "Lower body");
+		string label = (SbGame.SegmentSided(segment) ? (segName + " " + text) : segName);
 		if (calf)
 		{
 			// Axis: the segment's first deform bone -> the far joint.
-			string top = SbGame.SegmentTopBone(segment) + "_" + text;
+			string top = SbGame.SegmentTopBone(segment) + suffix;
 			string[] ends = SbGame.SegmentEndBones(segment);
 			for (int c = 0; c < ends.Length && num2 < 0; c++)
 			{
-				string want = ends[c] + "_" + text;
+				string want = ends[c] + suffix;
 				for (int i = 0; i < orig.Bones.Length && i < orig.Bindposes.Length; i++)
 				{
 					if (orig.Bones[i] != null && orig.Bones[i].name == want)
@@ -8907,7 +9800,7 @@ internal static class SbSkin
 				{
 					num = i;
 				}
-				if (num2 < 0 && orig.Bones[i].name == SbGame.SegmentNextBone(segment) + "_" + text)
+				if (num2 < 0 && orig.Bones[i].name == SbGame.SegmentNextBone(segment) + suffix)
 				{
 					// No end bone in this mesh: continue the first -> second line.
 					num2 = i;
@@ -8916,7 +9809,7 @@ internal static class SbSkin
 			}
 			if (num >= 0 && num2 >= 0)
 			{
-				SbMain.Log.LogInfo("[SoftBody] " + segName + " " + text + ": axis " + orig.Bones[num].name + " -> " + orig.Bones[num2].name + ((kneeExtend != 1f) ? (" x" + kneeExtend) : ""));
+				SbMain.Log.LogInfo("[SoftBody] " + label + ": axis " + orig.Bones[num].name + " -> " + orig.Bones[num2].name + ((kneeExtend != 1f) ? (" x" + kneeExtend) : ""));
 			}
 		}
 		else
@@ -8939,7 +9832,7 @@ internal static class SbSkin
 		}
 		if (num < 0 || num2 < 0)
 		{
-			SbMain.Log.LogWarning("[SoftBody] " + segName + " unavailable (bones): " + text);
+			SbMain.Log.LogWarning("[SoftBody] " + label + " unavailable (bones)");
 			return null;
 		}
 		Stopwatch stopwatch = Stopwatch.StartNew();
@@ -8959,7 +9852,7 @@ internal static class SbSkin
 			SbMain.Log.LogWarning("[SoftBody] Lower body: too few skin vertices (" + text + ")");
 			return null;
 		}
-		string buildLine = "[SoftBody] " + segName + " " + text + ": " + sbLowerTissue.N + " nodes, " + num3 + " skin vertices, built in " + stopwatch.Elapsed.TotalMilliseconds.ToString("F0") + " ms" + (calf ? "" : (", fold s " + sbLowerTissue.FoldS.ToString("F2") + ", crotch s " + sbLowerTissue.CrotchS.ToString("F2")));
+		string buildLine = "[SoftBody] " + label + ": " + sbLowerTissue.N + " nodes, " + num3 + " skin vertices, built in " + stopwatch.Elapsed.TotalMilliseconds.ToString("F0") + " ms" + (calf ? "" : (", fold s " + sbLowerTissue.FoldS.ToString("F2") + ", crotch s " + sbLowerTissue.CrotchS.ToString("F2")));
 		if (calf)
 		{
 			SbMain.Log.LogInfo(buildLine);
@@ -8971,7 +9864,7 @@ internal static class SbSkin
 		SbBulk sbBulk = new SbBulk
 		{
 			Owner = owner,
-			GroupKey = (calf ? ("Seg" + segment + "_") : "Lower_") + text,
+			GroupKey = ((segment == SbGame.BellySegment) ? "Belly" : ((calf ? ("Seg" + segment + "_") : "Lower_") + text)),
 			IsLeft = left,
 			IsMune = false,
 			SettingsOverride = (calf ? owner.SegmentActivity(segment) : owner.LowerActivity),
@@ -9072,7 +9965,7 @@ internal static class SbSkin
 		return sbSkinRegion;
 	}
 
-	private static void BindSkinUnder(SbSkinRegion region, int[] v2l, int[] bt, Vector3[] bodyPos, List<int> boxVerts, Vector3[] boxPos, int[] triStart, int[] triOf, int[] bodyTri, float sign, Vector3[] clothPos, Vector3[] clothVerts, int[] clothTris, List<float> tight, List<int> local, List<int> localCand)
+	private static void BindSkinUnder(SbSkinRegion region, int[] v2l, int[] bt, Vector3[] bodyPos, List<int> boxVerts, Vector3[] boxPos, int[] triStart, int[] triOf, int[] bodyTri, Vector3[] bodyBary, float sign, Vector3[] clothPos, Vector3[] clothVerts, int[] clothTris, List<float> tight, List<int> local, List<int> localCand, Vector3[] bodyBind)
 	{
 		region.SkinUnderBody = null;
 		if (clothTris == null || clothVerts == null || v2l == null)
@@ -9187,10 +10080,21 @@ internal static class SbSkin
 		}
 		int count2 = corners.Count;
 		Vector3[] cornerPos = new Vector3[count2];
+		// The skin point each corner is bound to, in the bind pose (BodyBind).
+		Vector3[] cornerSkin = ((bodyBind != null) ? new Vector3[count2] : null);
 		for (int num13 = 0; num13 < count2; num13++)
 		{
 			cornerPos[num13] = clothPos[local[corners[num13]]];
+			if (cornerSkin != null)
+			{
+				int num51 = localCand[corners[num13]];
+				int num52 = bodyTri[num51];
+				Vector3 vector14 = bodyBary[num51];
+				cornerSkin[num13] = ((num52 >= 0) ? (bodyBind[bt[num52]] * vector14.x + bodyBind[bt[num52 + 1]] * vector14.y + bodyBind[bt[num52 + 2]] * vector14.z) : new Vector3(float.NaN, 0f, 0f));
+			}
 		}
+		float patchReach = SbUnits.Len(SkinUnderPatchM);
+		float patchSlack = SbUnits.Len(ClothRideNearM);
 		int[] array3 = new int[count2 + 1];
 		for (int num14 = 0; num14 < triC.Length; num14++)
 		{
@@ -9257,11 +10161,13 @@ internal static class SbSkin
 		List<int>[] outBody = new List<int>[chunks];
 		List<float>[] outKeep = new List<float>[chunks];
 		List<int>[] outTri = new List<int>[chunks];
+		List<int>[] outOther = new List<int>[chunks];
 		RunBuildChunks(delegate(int chunk)
 		{
 			List<int> list7 = new List<int>();
 			List<float> list8 = new List<float>();
 			List<int> list9 = new List<int>();
+			List<int> other = new List<int>();
 			int num37 = (int)((long)nb3 * (long)chunk / chunks);
 			for (int num38 = (int)((long)nb3 * (long)(chunk + 1) / chunks); num37 < num38; num37++)
 			{
@@ -9274,14 +10180,57 @@ internal static class SbSkin
 						float num40 = float.MaxValue;
 						int num41 = -1;
 						Vector3 bary = Vector3.zero;
+						// A garment triangle holds the skin its corners are bound to.
+						// Where the limbs press together the nearest triangle can lie
+						// on the other limb - the other thigh's stocking - and a point
+						// held there is dragged after the other limb's flesh. The bind
+						// pose tells them apart, the limbs apart in it: the skin points
+						// the corners are bound to lie around this point there
+						// (SkinUnderPatchM), and no triangle in reach has them clearly
+						// nearer (ClothRideNearM).
+						float otherSkin = float.MaxValue;
+						float patchBest = float.MaxValue;
+						if (cornerSkin != null)
+						{
+							for (int num49 = 0; num49 < value5.Count; num49++)
+							{
+								int num50 = value5[num49];
+								int num53 = 6 * num50;
+								if (!(vector2.x < triBox[num53]) && !(vector2.y < triBox[num53 + 1]) && !(vector2.z < triBox[num53 + 2]) && !(vector2.x > triBox[num53 + 3]) && !(vector2.y > triBox[num53 + 4]) && !(vector2.z > triBox[num53 + 5]) && !(ClosestOnTriangle(vector2, cornerPos[triC[3 * num50]], cornerPos[triC[3 * num50 + 1]], cornerPos[triC[3 * num50 + 2]], out var _) > gap))
+								{
+									Vector3 vector15 = cornerSkin[triC[3 * num50]];
+									Vector3 vector16 = cornerSkin[triC[3 * num50 + 1]];
+									Vector3 vector17 = cornerSkin[triC[3 * num50 + 2]];
+									if (!float.IsNaN(vector15.x) && !float.IsNaN(vector16.x) && !float.IsNaN(vector17.x))
+									{
+										patchBest = Mathf.Min(patchBest, ClosestOnTriangle(bodyBind[num39], vector15, vector16, vector17, out var _));
+									}
+								}
+							}
+						}
+						float patchMax = Mathf.Min(patchReach, patchBest + patchSlack);
 						for (int num42 = 0; num42 < value5.Count; num42++)
 						{
 							int num43 = value5[num42];
 							int num44 = 6 * num43;
 							if (!(vector2.x < triBox[num44]) && !(vector2.y < triBox[num44 + 1]) && !(vector2.z < triBox[num44 + 2]) && !(vector2.x > triBox[num44 + 3]) && !(vector2.y > triBox[num44 + 4]) && !(vector2.z > triBox[num44 + 5]))
 							{
+								Vector3 vector8 = cornerPos[triC[3 * num43]];
+								Vector3 vector9 = cornerPos[triC[3 * num43 + 1]];
+								Vector3 vector10 = cornerPos[triC[3 * num43 + 2]];
 								Vector3 bary2;
-								float num45 = ClosestOnTriangle(vector2, cornerPos[triC[3 * num43]], cornerPos[triC[3 * num43 + 1]], cornerPos[triC[3 * num43 + 2]], out bary2);
+								float num45 = ClosestOnTriangle(vector2, vector8, vector9, vector10, out bary2);
+								if (cornerSkin != null)
+								{
+									Vector3 vector11 = cornerSkin[triC[3 * num43]];
+									Vector3 vector12 = cornerSkin[triC[3 * num43 + 1]];
+									Vector3 vector13 = cornerSkin[triC[3 * num43 + 2]];
+									if (!float.IsNaN(vector11.x) && !float.IsNaN(vector12.x) && !float.IsNaN(vector13.x) && ClosestOnTriangle(bodyBind[num39], vector11, vector12, vector13, out var _) > patchMax)
+									{
+										otherSkin = Mathf.Min(otherSkin, num45);
+										continue;
+									}
+								}
 								if (num45 < num40)
 								{
 									num40 = num45;
@@ -9289,6 +10238,10 @@ internal static class SbSkin
 									bary = bary2;
 								}
 							}
+						}
+						if (otherSkin < num40 && !(otherSkin > gap))
+						{
+							other.Add(num39);
 						}
 						if (num41 >= 0 && !(num40 > gap))
 						{
@@ -9319,6 +10272,7 @@ internal static class SbSkin
 			outBody[chunk] = list7;
 			outKeep[chunk] = list8;
 			outTri[chunk] = list9;
+			outOther[chunk] = other;
 		}, chunks);
 		double totalMilliseconds4 = stopwatch.Elapsed.TotalMilliseconds;
 		if (WorkerHangFatal)
@@ -9328,14 +10282,26 @@ internal static class SbSkin
 		List<int> list2 = new List<int>();
 		List<float> list3 = new List<float>();
 		List<int> list4 = new List<int>();
+		// Skin points whose nearest garment triangle lies on other skin
+		// (the build line names the first of them).
+		StringBuilder otherSkinNote = new StringBuilder();
+		int otherSkinCount = 0;
 		for (int num27 = 0; num27 < chunks; num27++)
 		{
 			list2.AddRange(outBody[num27]);
 			list3.AddRange(outKeep[num27]);
 			list4.AddRange(outTri[num27]);
+			foreach (int item3 in outOther[num27])
+			{
+				if (otherSkinCount++ < 24)
+				{
+					otherSkinNote.Append(' ').Append(item3);
+				}
+			}
 		}
 		if (list2.Count == 0)
 		{
+			SkinUnderPhases = "none held, nearest triangle on other skin=" + otherSkinCount + otherSkinNote;
 			return;
 		}
 		Dictionary<long, List<int>> dictionary2 = new Dictionary<long, List<int>>(MixedKey.Instance);
@@ -9401,7 +10367,7 @@ internal static class SbSkin
 		region.SkinUnderWasTri = new int[region.SkinUnderBody.Length];
 		region.SkinUnderWasMask = new int[region.SkinUnderBody.Length];
 		region.SkinUnderCall = (region.SkinUnderPrevCall = int.MinValue);
-		SkinUnderPhases = "weld+edges=" + totalMilliseconds.ToString("F0") + " tris=" + (totalMilliseconds2 - totalMilliseconds).ToString("F0") + " grid=" + (totalMilliseconds3 - totalMilliseconds2).ToString("F0") + " bind=" + (totalMilliseconds4 - totalMilliseconds3).ToString("F0") + " nbr=" + (stopwatch.Elapsed.TotalMilliseconds - totalMilliseconds4).ToString("F0") + " (" + num9 + " tight triangles)";
+		SkinUnderPhases = "weld+edges=" + totalMilliseconds.ToString("F0") + " tris=" + (totalMilliseconds2 - totalMilliseconds).ToString("F0") + " grid=" + (totalMilliseconds3 - totalMilliseconds2).ToString("F0") + " bind=" + (totalMilliseconds4 - totalMilliseconds3).ToString("F0") + " nbr=" + (stopwatch.Elapsed.TotalMilliseconds - totalMilliseconds4).ToString("F0") + " (" + num9 + " tight triangles) nearest triangle on other skin=" + otherSkinCount + otherSkinNote;
 	}
 
 	private static void BuildClothTightNormals(SbSkinRegion region, List<float> tight, List<int> localCand, int[] bodyTri, int[] bt, Vector3[] bodyPos, float sign)
@@ -9446,12 +10412,17 @@ internal static class SbSkin
 	/// waistband) are held too - no deeper than they sit there.</summary>
 	internal static float ClothFloorInsideM = 0.01f;
 
-	/// <summary>While the skin moves outward under a garment, the
-	/// garment keeps this share of that motion as extra room, up to
-	/// ClothFloorClearM. Skin moved by the lattice is faceted between its
-	/// vertices by up to about a millimetre; a garment held a few tenths of a
-	/// millimetre above it would lose to those facets in patches. The skin
-	/// held under a garment (SkinUnderPullRange) keeps the same room.</summary>
+	/// <summary>While the skin comes out towards a garment - its outward
+	/// motion less the garment's own - the garment keeps this share of that
+	/// as extra room, up to ClothFloorClearM: a garment that follows by the
+	/// body field is behind its skin and measures its gap from a triangle it
+	/// slid off, wrong by up to about a millimetre on a curved part. A
+	/// garment on its own skin (ClothBoundShare 1) moves with it and gets no
+	/// room: measured by the skin's whole motion, the room would lift the
+	/// points over every facet that faces the motion - on a breast pushed
+	/// aside, the nipple's steep ones - into a relief of the facets. The
+	/// skin held under a garment (SkinUnderPullRange) keeps the same room, by
+	/// what the garment over it misses of its motion.</summary>
 	internal static float ClothFloorClearShare = 0.05f;
 
 	internal static float ClothFloorClearM = 0.002f;
@@ -9489,8 +10460,8 @@ internal static class SbSkin
 	/// keeps its place against the skin triangle it is bound to after the
 	/// flesh moved: at least ClothFloorKeep of its gap in this pose (the
 	/// game's own skinning) - a point inside the skin no deeper than it sits
-	/// there - plus room that grows with the skin's outward motion
-	/// (ClothFloorClearShare, up to ClothFloorClearM) and the Offset
+	/// there - plus room that grows with how far the skin comes out towards
+	/// the garment (ClothFloorClearShare, up to ClothFloorClearM) and the Offset
 	/// (ClothOffsetM, faded in with the motion). It is the LAST step of
 	/// the follow - no follow share, gap fade or clamp comes after it - and it
 	/// holds at any amplitude. Layers stay in order by themselves: each keeps
@@ -9557,14 +10528,24 @@ internal static class SbSkin
 			return disp;
 		}
 		float gap = Vector3.Dot(clothPure + disp - (a * w0 + b * w1 + c * w2), n) * s / m;
-		float outward = Vector3.Dot(da * w0 + db * w1 + dc * w2, n) * s / m;
+		float outward = Vector3.Dot(da * w0 + db * w1 + dc * w2 - disp, n) * s / m;
 		float clear = (outward > 0f) ? Mathf.Min(SbUnits.Len(ClothFloorClearM), outward * ClothFloorClearShare) : 0f;
 		if (ClothOffsetM > 0f)
 		{
 			float moved = Mathf.Clamp01((da * w0 + db * w1 + dc * w2).magnitude / SbUnits.Len(ClothOffsetRampM));
 			clear += SbUnits.Len(ClothOffsetM) * moved * moved * (3f - 2f * moved);
 		}
-		float floor = ((gap0 > 0f) ? (gap0 * ClothFloorKeep) : gap0) + clear;
+		// The hold eases off over the outer third of the band, down to "not
+		// through the skin" at its edge: no step in the cloth along the line
+		// where the band ends.
+		float band = SbUnits.Len(ClothFloorBandM);
+		float hold = 1f;
+		if (gap0 > band * (2f / 3f))
+		{
+			float ht = Mathf.Clamp01((band - gap0) / (band * (1f / 3f)));
+			hold = ht * ht * (3f - 2f * ht);
+		}
+		float floor = ((gap0 > 0f) ? (gap0 * ClothFloorKeep * hold) : gap0) + clear * hold;
 		if (!(gap < floor) || float.IsNaN(gap))
 		{
 			FloorCount(1);
@@ -9707,7 +10688,7 @@ internal static class SbSkin
 		body.SkinUnderCalls++;
 		List<int> skinUnderPrev = body.SkinUnderPrev;
 		bool flag = false;
-		if (clothDone && !SbShellSolver.BypassActive)
+		if (clothDone && SkinUnderOn && !SbShellSolver.BypassActive)
 		{
 			for (int i = 0; i < _clothAppliersThisFrame.Count; i++)
 			{
@@ -9846,6 +10827,7 @@ internal static class SbSkin
 			{
 				return false;
 			}
+			SkinUnderSpread(body, skinUnderPulled);
 		}
 		if (flag3)
 		{
@@ -9898,10 +10880,166 @@ internal static class SbSkin
 		return true;
 	}
 
+	/// <summary>Rings of the body mesh around the skin held under a garment
+	/// that take part of its hold (SkinUnderSpread); 0 holds the skin under
+	/// the garment alone (self-test: tune skinrings).</summary>
+	internal static int SkinUnderRings = 2;
+
+	/// <summary>Share of the hold ring k of rings takes: one less a
+	/// smoothstep over the rings (2 rings: 0.74, 0.26).</summary>
+	private static float SkinUnderRingShare(int k, int rings)
+	{
+		float t = (float)k / (float)(rings + 1);
+		return 1f - t * t * (3f - 2f * t);
+	}
+
+	/// <summary>Spreads the hold of the skin under the garments
+	/// (SkinUnderPull) over SkinUnderRings rings of the body mesh around
+	/// it. Held alone, the skin under a garment's edge would stay at the
+	/// garment while the skin one edge farther swings on with the flesh: a
+	/// step of the garment's lag over one edge of the coarse body mesh, a
+	/// crease along a strap, a stocking top or a leg opening. Ring k takes
+	/// SkinUnderRingShare of the hold carried out to it, and of its own
+	/// motion no more than goes out along that hold: it comes back at most
+	/// to the game's pose, never into the body. Welded seam copies take
+	/// the same hold.</summary>
+	private static void SkinUnderSpread(SbSkinApplier body, List<int> pulled)
+	{
+		int rings = SkinUnderRings;
+		int[] adjStart = body.TriAdjStart;
+		int[] adjTri = body.TriAdjBase;
+		int[] triVerts = body.AffectedTriVerts;
+		int[] verts = body.AffectedVertList;
+		int[] v2l = body.VertToLocalIdxArr;
+		Vector3[] pull = body.SkinUnderPull;
+		bool[] mark = body.SkinUnderMark;
+		Vector3[] disp = body.LastDispWorldAtVert;
+		if (rings <= 0 || pulled.Count == 0 || adjStart == null || adjTri == null || triVerts == null || verts == null || v2l == null || pull == null || mark == null || disp == null)
+		{
+			return;
+		}
+		int n = Math.Min(Math.Min(pull.Length, adjStart.Length - 1), Math.Min(verts.Length, disp.Length));
+		if (body.SkinUnderSrc == null || body.SkinUnderSrc.Length != pull.Length)
+		{
+			body.SkinUnderSrc = new Vector3[pull.Length];
+			body.SkinUnderHits = new int[pull.Length];
+			body.SkinUnderSeen = new int[pull.Length];
+			body.SkinUnderSpreadCall = 0;
+		}
+		if (body.SkinUnderSpreadCall == int.MaxValue)
+		{
+			Array.Clear(body.SkinUnderSeen, 0, body.SkinUnderSeen.Length);
+			body.SkinUnderSpreadCall = 0;
+		}
+		int call = ++body.SkinUnderSpreadCall;
+		Vector3[] src = body.SkinUnderSrc;
+		int[] hits = body.SkinUnderHits;
+		int[] seen = body.SkinUnderSeen;
+		int[][] seams = body.SeamGroups;
+		int[] seamOf = body.SeamGroupOfVert;
+		List<int> front = body.SkinUnderFront;
+		List<int> next = body.SkinUnderNext;
+		front.Clear();
+		int core = pulled.Count;
+		for (int i = 0; i < core; i++)
+		{
+			int l = v2l[pulled[i]];
+			if (l < n)
+			{
+				src[l] = pull[l];
+				seen[l] = call;
+				front.Add(l);
+			}
+		}
+		for (int k = 1; k <= rings && front.Count > 0; k++)
+		{
+			next.Clear();
+			for (int f = 0; f < front.Count; f++)
+			{
+				int l = front[f];
+				Vector3 hold = src[l];
+				for (int a = adjStart[l]; a < adjStart[l + 1]; a++)
+				{
+					int t = adjTri[a];
+					for (int c = 0; c < 3; c++)
+					{
+						int g = triVerts[t + c];
+						int m = ((g >= 0 && g < v2l.Length) ? v2l[g] : (-1));
+						if (m < 0 || m >= n || seen[m] == call || mark[m])
+						{
+							continue;
+						}
+						int sg = ((seamOf != null && m < seamOf.Length) ? seamOf[m] : (-1));
+						int[] copies = ((sg >= 0 && seams != null && sg < seams.Length) ? seams[sg] : null);
+						if (copies == null)
+						{
+							SpreadHit(m, hold, src, hits, next);
+							continue;
+						}
+						for (int q = 0; q < copies.Length; q++)
+						{
+							int mm = copies[q];
+							if (mm >= 0 && mm < n && seen[mm] != call && !mark[mm])
+							{
+								SpreadHit(mm, hold, src, hits, next);
+							}
+						}
+					}
+				}
+			}
+			for (int f = 0; f < front.Count; f++)
+			{
+				src[front[f]] = Vector3.zero;
+			}
+			float share = SkinUnderRingShare(k, rings);
+			for (int q = 0; q < next.Count; q++)
+			{
+				int m = next[q];
+				Vector3 carried = src[m] / (float)hits[m];
+				hits[m] = 0;
+				src[m] = carried;
+				seen[m] = call;
+				Vector3 p = carried * share;
+				float len = p.magnitude;
+				float outward = ((len > 1E-09f) ? Vector3.Dot(disp[m], p) / len : 0f);
+				if (!(outward > 0f))
+				{
+					continue;
+				}
+				if (len > outward)
+				{
+					p *= outward / len;
+				}
+				pull[m] = p;
+				mark[m] = true;
+				pulled.Add(verts[m]);
+			}
+			List<int> swap = front;
+			front = next;
+			next = swap;
+		}
+		for (int f = 0; f < front.Count; f++)
+		{
+			src[front[f]] = Vector3.zero;
+		}
+		front.Clear();
+		next.Clear();
+	}
+
+	private static void SpreadHit(int m, Vector3 hold, Vector3[] src, int[] hits, List<int> next)
+	{
+		if (hits[m] == 0)
+		{
+			next.Add(m);
+		}
+		hits[m]++;
+		src[m] += hold;
+	}
+
 	private static bool FineContainBegin(SbSkinApplier body)
 	{
 		bool result = false;
-		bool flag = SbContactFine.On && SbContactRefineMesh.ShowFine;
+		bool flag = SbContactRefineMesh.ShowFine;
 		for (int i = 0; i < body.Regions.Count; i++)
 		{
 			SbSkinRegion sbSkinRegion = body.Regions[i];
@@ -11576,6 +12714,8 @@ internal static class SbSkin
 		int[] vertToLocalIdxArr = body.VertToLocalIdxArr;
 		Vector3[] lastDispWorldAtVert = body.LastDispWorldAtVert;
 		Vector3[] skinUnderPull = body.SkinUnderPull;
+		Vector3[] cornerPure = r.SkinUnderPure;
+		Vector3[] cornerShown = r.SkinUnderShown;
 		int[] askinRegionOfVert = body.AskinRegionOfVert;
 		int[] askinLocalOfVert = body.AskinLocalOfVert;
 		if (askinRegionOfVert == null || askinLocalOfVert == null)
@@ -11656,8 +12796,25 @@ internal static class SbSkin
 			float num17 = 0f;
 			float num18 = 0f;
 			// The same room as the cloth floor's (ClothSkinFloor), growing with
-			// the skin's motion: lattice skin is faceted between its vertices.
-			float num19 = skinUnderKeep[i] + Mathf.Min(SbUnits.Len(ClothFloorClearM), vector2.magnitude * ClothFloorClearShare);
+			// what the garment over the point misses of the skin's motion: under
+			// a garment that rides this skin the fit stays the game's.
+			Vector3 lag = vector2;
+			if (skinUnderPlane[num10 * 17] != 0f)
+			{
+				SkinUnderBary(skinUnderPlane, num10 * 17, num7, num8, num9, out var ga, out var gb, out var gc);
+				ga = Mathf.Clamp01(ga);
+				gb = Mathf.Clamp01(gb);
+				gc = Mathf.Clamp01(gc);
+				float gs = ga + gb + gc;
+				if (gs > 1E-06f)
+				{
+					int ca = skinUnderTri[3 * num10];
+					int cb = skinUnderTri[3 * num10 + 1];
+					int cc = skinUnderTri[3 * num10 + 2];
+					lag -= ((cornerShown[ca] - cornerPure[ca]) * ga + (cornerShown[cb] - cornerPure[cb]) * gb + (cornerShown[cc] - cornerPure[cc]) * gc) / gs;
+				}
+			}
+			float num19 = skinUnderKeep[i] + Mathf.Min(SbUnits.Len(ClothFloorClearM), lag.magnitude * ClothFloorClearShare);
 			int num20 = ((flag && array != null && array[i] == skinUnderPrevCall && skinUnderWasTri[i] == num10) ? skinUnderWasMask[i] : 0);
 			int num21 = 0;
 			int num22 = 0;
@@ -11809,11 +12966,11 @@ internal static class SbSkin
 		{
 			if (body.ContactClothOn)
 			{
-				body.ContactUnderHold = 30;
+				body.ContactUnderHold = 0.5f;
 			}
-			else if (body.ContactUnderHold > 0)
+			else if (body.ContactUnderHold > 0f)
 			{
-				body.ContactUnderHold--;
+				body.ContactUnderHold = Math.Max(0f, body.ContactUnderHold - body.ClothPassDt);
 			}
 		}
 	}
@@ -11824,7 +12981,7 @@ internal static class SbSkin
 		{
 			return;
 		}
-		bool flag = body.ContactUnderHold > 0;
+		bool flag = body.ContactUnderHold > 0f;
 		long timestamp = Stopwatch.GetTimestamp();
 		long num = 0L;
 		body.ContactUnderClock++;

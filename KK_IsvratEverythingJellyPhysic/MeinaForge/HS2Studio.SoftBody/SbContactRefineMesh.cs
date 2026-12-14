@@ -115,6 +115,37 @@ internal sealed class SbContactRefineMesh
 
 	internal static double StatApply;
 
+	/// <summary>Debug cost line: the fine apply's parts as moving averages
+	/// (ms): touched keys collected, ring found, ring faces before the push,
+	/// the push, ring normals, the turn of the drawn normals; then how many
+	/// keys were touched, keys in the ring and faces in the ring.</summary>
+	internal static readonly double[] FineParts = new double[9];
+
+	private readonly long[] fineAt = new long[7];
+
+	private void FineMark(int i)
+	{
+		fineAt[i] = Stopwatch.GetTimestamp();
+	}
+
+	private void FineStat(int touched, int ringK, int ringF)
+	{
+		double k = 1000.0 / (double)Stopwatch.Frequency;
+		for (int i = 0; i < 6; i++)
+		{
+			FineParts[i] += 0.05 * ((double)(fineAt[i + 1] - fineAt[i]) * k - FineParts[i]);
+		}
+		FineParts[6] += 0.05 * ((double)touched - FineParts[6]);
+		FineParts[7] += 0.05 * ((double)ringK - FineParts[7]);
+		FineParts[8] += 0.05 * ((double)ringF - FineParts[8]);
+	}
+
+	internal static string FinePartsText()
+	{
+		double[] f = FineParts;
+		return "collect " + f[0].ToString("F2") + ", ring " + f[1].ToString("F2") + ", faces " + f[2].ToString("F2") + ", push " + f[3].ToString("F2") + ", normals " + f[4].ToString("F2") + ", turn " + f[5].ToString("F2") + "; touched " + f[6].ToString("F0") + " keys, ring " + f[7].ToString("F0") + " keys / " + f[8].ToString("F0") + " faces";
+	}
+
 	private static readonly Dictionary<SkinnedMeshRenderer, SbContactRefineMesh> all = new Dictionary<SkinnedMeshRenderer, SbContactRefineMesh>();
 
 	internal Mesh Mesh;
@@ -196,6 +227,30 @@ internal sealed class SbContactRefineMesh
 	private readonly List<int> touchKeys = new List<int>();
 
 	private readonly List<int> ringKeys = new List<int>();
+
+	/// <summary>The touched keys the ring was last walked from, and the mesh
+	/// (zoneTri) it was walked on (RingSame).</summary>
+	private readonly List<int> ringTouchLast = new List<int>();
+
+	private int[] ringTopoFor;
+
+	/// <summary>Whether this write's touched keys are the last walk's, in the
+	/// same order, on the same mesh: the walk would give the same ring.</summary>
+	private bool RingSame()
+	{
+		if (ringTopoFor == null || ringTopoFor != zoneTri || ringTouchLast.Count != touchKeys.Count)
+		{
+			return false;
+		}
+		for (int i = 0; i < touchKeys.Count; i++)
+		{
+			if (touchKeys[i] != ringTouchLast[i])
+			{
+				return false;
+			}
+		}
+		return true;
+	}
     internal Vector3[] Rest;
 
 	internal Vector3[] RestN;
@@ -301,6 +356,66 @@ internal sealed class SbContactRefineMesh
 	private float[] fB = new float[0];
 
 	private byte[] fOk = new byte[0];
+
+	// The ring's faces and turns on the contact helpers (SbContactPar), the
+	// result the same as in the plain order: every lazy cache a face or a turn
+	// reads - a vertex's skin (VertexSkin), its ideal frame (IdealEnsure) - is
+	// filled before the helpers read it (RingPrepare: the skins side by side,
+	// the ideal frames level by level, parents first), every helper writes
+	// only its own faces, keys and vertices, and the sums keep the triangle
+	// order.
+	private SbContactPar ringPar;
+
+	/// <summary>Faces in the ring from which its work goes to the helpers.</summary>
+	internal static int RingParMin = 512;
+
+	private int[] rvStamp = new int[0];
+
+	private int rvNow;
+
+	private int[] rvList = new int[0];
+
+	private int rvCount;
+
+	private int[] idList = new int[0];
+
+	private int idCount;
+
+	private int[] idOrder = new int[0];
+
+	private int[] idLvlStart = new int[0];
+
+	private int[] idLevel = new int[0];
+
+	private int[] idLevelFor;
+
+	private int idLevelN0 = -1;
+
+	private int idLevelTop;
+
+	private bool idLevelBad;
+
+	private float[][] laneA = new float[0][];
+
+	private float[][] laneB = new float[0][];
+
+	private float[] fA = new float[0];
+
+	private byte[] fOkA = new byte[0];
+
+	private bool turnHaveT;
+
+	private Action<int, int, int> skinBody;
+
+	private Action<int, int, int> idealBody;
+
+	private Action<int, int, int> face0Body;
+
+	private Action<int, int, int> face1Body;
+
+	private Action<int, int, int> ringHalfBody;
+
+	private Action<int, int, int> turnBody;
     private float[] skTk = new float[0];
 
 	private float[] skHk = new float[0];
@@ -439,7 +554,7 @@ internal sealed class SbContactRefineMesh
 		float num = EdgeMOf(detail);
 		int num2 = LevelsOf(detail);
 		SbOriginalMeshData original = SbSoft.GetOriginal(bodySmr);
-		if (!Enabled || !SbContactFine.On || original == null)
+		if (!Enabled || original == null)
 		{
 			if (value != null)
 			{
@@ -549,7 +664,7 @@ internal sealed class SbContactRefineMesh
 		{
 			return;
 		}
-		if (value != null && value.Mesh != null && !value.adopted && bodySmr.sharedMesh != value.Mesh)
+		if (value != null && value.Mesh != null && !value.adopted && bodySmr.sharedMesh != value.Mesh && !SbStudioSoftBody.Keep(bodySmr, value.Mesh, sharedOriginalRef))
 		{
 			UnityEngine.Object.Destroy(value.Mesh);
 		}
@@ -831,7 +946,7 @@ internal sealed class SbContactRefineMesh
 			{
 				flag = false;
 			}
-			if (!flag)
+			if (!flag && !SbStudioSoftBody.Keep(smr, r.Mesh, (r.orig != null) ? r.orig.SharedOriginalRef : null))
 			{
 				UnityEngine.Object.Destroy(r.Mesh);
 			}
@@ -1555,7 +1670,7 @@ internal sealed class SbContactRefineMesh
 			return true;
 		}
 		Vector3[] array5 = (flag ? norms : orig.Normals);
-		bool flag4 = SbContactFine.On && ShowFine;
+		bool flag4 = ShowFine;
 		ExtendBase(sbContactRefineMesh, verts, norms, tans, array5, flag, flag2);
 		long timestamp2 = Stopwatch.GetTimestamp();
 		if (flag4)
@@ -1773,13 +1888,45 @@ internal sealed class SbContactRefineMesh
 
 	private void ApplyFine(bool haveN, bool haveT)
 	{
+		try
+		{
+			ApplyFineIn(haveN, haveT);
+		}
+		finally
+		{
+			if (ringPar != null)
+			{
+				SbContactPar.Give(ringPar);
+				ringPar = null;
+			}
+		}
+	}
+
+	private void ApplyFineIn(bool haveN, bool haveT)
+	{
+		bool timed = SbMain.DiagnosticLogEnabled;
+		if (timed)
+		{
+			FineMark(0);
+		}
 		_ = N0;
 		touchKeys.Clear();
 		idealOn = false;
 		FinePush(apply: false);
+		if (timed)
+		{
+			FineMark(1);
+		}
 		if (touchKeys.Count == 0)
 		{
 			FinePush(apply: true);
+			if (timed)
+			{
+				fineAt[2] = (fineAt[3] = fineAt[1]);
+				FineMark(4);
+				fineAt[5] = (fineAt[6] = fineAt[4]);
+				FineStat(0, 0, 0);
+			}
 			return;
 		}
 		bool flag = haveN && zoneTri != null && BoneFrame();
@@ -1790,64 +1937,141 @@ internal sealed class SbContactRefineMesh
 			{
 				TouchDescendants();
 			}
-			ringKeys.Clear();
-			ringTris.Clear();
-			foreach (int touchKey in touchKeys)
+			if (RingSame())
 			{
-				int num = touchKey >> 24;
-				int num2 = touchKey & 0xFFFFFF;
-				int[] array = keyStart[num];
-				int[] array2 = keyList[num];
-				for (int i = array[num2]; i < array[num2 + 1]; i++)
+				// The same touched keys on the same mesh as the last write:
+				// the same ring, marked as the walk below would mark it.
+				for (int rk0 = 0; rk0 < ringKeys.Count; rk0++)
 				{
-					int num3 = array2[i];
-					for (int j = vtStart[num3]; j < vtStart[num3 + 1]; j++)
+					int ringKey0 = ringKeys[rk0];
+					kRing[ringKey0 >> 24][ringKey0 & 0xFFFFFF] = true;
+				}
+				for (int rt0 = 0; rt0 < ringTris.Count; rt0++)
+				{
+					triMark[ringTris[rt0] / 3] = true;
+				}
+			}
+			else
+			{
+				ringKeys.Clear();
+				ringTris.Clear();
+				foreach (int touchKey in touchKeys)
+				{
+					int num = touchKey >> 24;
+					int num2 = touchKey & 0xFFFFFF;
+					int[] array = keyStart[num];
+					int[] array2 = keyList[num];
+					for (int i = array[num2]; i < array[num2 + 1]; i++)
 					{
-						int num4 = vtList[j];
-						for (int k = 0; k < 3; k++)
+						int num3 = array2[i];
+						for (int j = vtStart[num3]; j < vtStart[num3 + 1]; j++)
 						{
-							int num5 = zoneTri[num4 + k];
-							int num6 = keyPart[num5];
-							int num7 = keyId[num5];
-							if (num6 >= 0 && num7 >= 0 && num7 < kRing[num6].Length && !kRing[num6][num7])
+							int num4 = vtList[j];
+							for (int k = 0; k < 3; k++)
 							{
-								kRing[num6][num7] = true;
-								ringKeys.Add((num6 << 24) | num7);
+								int num5 = zoneTri[num4 + k];
+								int num6 = keyPart[num5];
+								int num7 = keyId[num5];
+								if (num6 >= 0 && num7 >= 0 && num7 < kRing[num6].Length && !kRing[num6][num7])
+								{
+									kRing[num6][num7] = true;
+									ringKeys.Add((num6 << 24) | num7);
+								}
 							}
 						}
 					}
 				}
-			}
-			foreach (int ringKey in ringKeys)
-			{
-				int num8 = ringKey >> 24;
-				int num9 = ringKey & 0xFFFFFF;
-				int[] array3 = keyStart[num8];
-				int[] array4 = keyList[num8];
-				for (int l = array3[num9]; l < array3[num9 + 1]; l++)
+				foreach (int ringKey in ringKeys)
 				{
-					int num10 = array4[l];
-					for (int m = vtStart[num10]; m < vtStart[num10 + 1]; m++)
+					int num8 = ringKey >> 24;
+					int num9 = ringKey & 0xFFFFFF;
+					int[] array3 = keyStart[num8];
+					int[] array4 = keyList[num8];
+					for (int l = array3[num9]; l < array3[num9 + 1]; l++)
 					{
-						int num11 = vtList[m];
-						if (!triMark[num11 / 3])
+						int num10 = array4[l];
+						for (int m = vtStart[num10]; m < vtStart[num10 + 1]; m++)
 						{
-							triMark[num11 / 3] = true;
-							ringTris.Add(num11);
+							int num11 = vtList[m];
+							if (!triMark[num11 / 3])
+							{
+								triMark[num11 / 3] = true;
+								ringTris.Add(num11);
+							}
 						}
 					}
 				}
+				ringTouchLast.Clear();
+				for (int tk = 0; tk < touchKeys.Count; tk++)
+				{
+					ringTouchLast.Add(touchKeys[tk]);
+				}
+				ringTopoFor = zoneTri;
 			}
+			if (timed)
+			{
+				FineMark(2);
+			}
+			ringPar = ((ringTris.Count >= RingParMin) ? SbContactPar.Take() : null);
+			RingPrepare();
 			RingFaces0();
 		}
+		if (timed)
+		{
+			if (!flag)
+			{
+				FineMark(2);
+			}
+			FineMark(3);
+		}
 		FinePush(apply: true);
+		if (timed)
+		{
+			FineMark(4);
+		}
 		if (flag)
 		{
 			idPhase = idNow;
+			RingPrepare();
 			RingNormals();
-			float num12 = 0.258819f;
-			float num13 = 0.9659258f;
-			foreach (int ringKey2 in ringKeys)
+			if (timed)
+			{
+				FineMark(5);
+			}
+			turnHaveT = haveT;
+			if (turnBody == null)
+			{
+				turnBody = TurnKeys;
+			}
+			SbContactPar.For(ringPar, 0, ringKeys.Count, 32, turnBody);
+		}
+		if (timed && !flag)
+		{
+			FineMark(5);
+		}
+		foreach (int touchKey2 in touchKeys)
+		{
+			kTouch[touchKey2 >> 24][touchKey2 & 0xFFFFFF] = false;
+		}
+		idealOn = false;
+		if (timed)
+		{
+			FineMark(6);
+			FineStat(touchKeys.Count, flag ? ringKeys.Count : 0, flag ? ringTris.Count : 0);
+		}
+	}
+
+	/// <summary>The drawn normals (and tangents) of ring keys a0..b0 turned
+	/// from their faces before the push to after it: each key writes only its
+	/// own vertices and its own ring mark.</summary>
+	private void TurnKeys(int a0, int b0, int w)
+	{
+		bool haveT = turnHaveT;
+		float num12 = 0.258819f;
+		float num13 = 0.9659258f;
+		for (int rk = a0; rk < b0; rk++)
+		{
+			int ringKey2 = ringKeys[rk];
 			{
 				int num14 = ringKey2 >> 24;
 				int num15 = ringKey2 & 0xFFFFFF;
@@ -1911,11 +2135,6 @@ internal sealed class SbContactRefineMesh
 				}
 			}
 		}
-		foreach (int touchKey2 in touchKeys)
-		{
-			kTouch[touchKey2 >> 24][touchKey2 & 0xFFFFFF] = false;
-		}
-		idealOn = false;
 	}
 
 	private bool TurnDrawn(int o, float x, float y, float z, float kx, float ky, float kz, float ik, out float rx, out float ry, out float rz)
@@ -2361,12 +2580,18 @@ internal sealed class SbContactRefineMesh
 		{
 			return;
 		}
+		IdealEnsure(ParA[num]);
+		IdealEnsure(ParB[num]);
+		IdealOne(x, idA, idB);
+	}
+
+	/// <summary>Vertex x's ideal frame from its parents', theirs already in
+	/// place; array and array2 hold the parents (IdParent).</summary>
+	private void IdealOne(int x, float[] array, float[] array2)
+	{
+		int num = x - N0;
 		int x2 = ParA[num];
 		int x3 = ParB[num];
-		IdealEnsure(x2);
-		IdealEnsure(x3);
-		float[] array = idA;
-		float[] array2 = idB;
 		IdParent(x2, array);
 		IdParent(x3, array2);
 		VertexSkin(x);
@@ -2491,7 +2716,16 @@ internal sealed class SbContactRefineMesh
 			fOk = new byte[count + count / 2 + 16];
 			fB = new float[3 * fOk.Length];
 		}
-		for (int i = 0; i < count; i++)
+		if (face0Body == null)
+		{
+			face0Body = Faces0;
+		}
+		SbContactPar.For(ringPar, 0, count, 64, face0Body);
+	}
+
+	private void Faces0(int a0, int b0, int w)
+	{
+		for (int i = a0; i < b0; i++)
 		{
 			fOk[i] = (DrawnFace(ringTris[i], out var fx, out var fy, out var fz) ? ((byte)1) : ((byte)0));
 			fB[3 * i] = fx;
@@ -2500,17 +2734,17 @@ internal sealed class SbContactRefineMesh
 		}
 	}
 
-	private void RingNormals()
+	/// <summary>The ring's faces after the push, each turned no further than
+	/// a quarter of the way past its face before (fOkA, fA).</summary>
+	private void Faces1(int a0, int b0, int w)
 	{
-		int i = 0;
-		for (int count = ringTris.Count; i < count; i++)
+		for (int i = a0; i < b0; i++)
 		{
-			int num = ringTris[i];
 			float fx;
 			float fy;
 			float fz;
-			bool num2 = DrawnFace(num, out fx, out fy, out fz) && fOk[i] != 0;
-			triMark[num / 3] = false;
+			bool num2 = DrawnFace(ringTris[i], out fx, out fy, out fz) && fOk[i] != 0;
+			fOkA[i] = (num2 ? ((byte)1) : ((byte)0));
 			if (!num2)
 			{
 				continue;
@@ -2526,37 +2760,266 @@ internal sealed class SbContactRefineMesh
 				fy = num4 + (fy - num4) * num7;
 				fz = num5 + (fz - num5) * num7;
 			}
-			for (int j = 0; j < 3; j++)
+			fA[3 * i] = fx;
+			fA[3 * i + 1] = fy;
+			fA[3 * i + 2] = fz;
+		}
+	}
+
+	/// <summary>Fills every lazy cache the ring's faces and turns read, for
+	/// this idPhase: the skin of every vertex of the ring's faces and keys
+	/// and of every parent their ideal frames take (side by side), then the
+	/// ideal frames, level by level - a level's parents are all below it.</summary>
+	private void RingPrepare()
+	{
+		int num = vMStamp.Length;
+		if (rvStamp.Length != num)
+		{
+			rvStamp = new int[num];
+			rvList = new int[num];
+			rvNow = 0;
+		}
+		if (++rvNow == int.MaxValue)
+		{
+			Array.Clear(rvStamp, 0, num);
+			rvNow = 1;
+		}
+		rvCount = 0;
+		idCount = 0;
+		if (idealOn)
+		{
+			if (idList.Length != M)
 			{
-				int num8 = zoneTri[num + j];
-				int num9 = keyPart[num8];
-				int num10 = keyId[num8];
-				if (num9 >= 0 && num10 >= 0 && num10 < kRing[num9].Length && kRing[num9][num10])
-				{
-					Vector3[] obj = kAccB[num9];
-					obj[num10].x += num3;
-					obj[num10].y += num4;
-					obj[num10].z += num5;
-					Vector3[] obj2 = kAcc[num9];
-					obj2[num10].x += fx;
-					obj2[num10].y += fy;
-					obj2[num10].z += fz;
-				}
+				idList = new int[M];
+				idOrder = new int[M];
+			}
+			IdealLevels();
+			SkCap2();
+		}
+		int count = ringTris.Count;
+		for (int i = 0; i < count; i++)
+		{
+			int num2 = ringTris[i];
+			RingNeed(zoneTri[num2]);
+			RingNeed(zoneTri[num2 + 1]);
+			RingNeed(zoneTri[num2 + 2]);
+		}
+		int count2 = ringKeys.Count;
+		for (int j = 0; j < count2; j++)
+		{
+			int num3 = ringKeys[j];
+			int num4 = num3 >> 24;
+			int num5 = num3 & 0xFFFFFF;
+			int[] array = keyStart[num4];
+			int[] array2 = keyList[num4];
+			for (int k = array[num5]; k < array[num5 + 1]; k++)
+			{
+				RingNeed(array2[k]);
 			}
 		}
-		foreach (int ringKey in ringKeys)
+		if (skinBody == null)
 		{
-			int num11 = ringKey >> 24;
-			int num12 = ringKey & 0xFFFFFF;
-			kNrmB[num11][num12] = Unit(kAccB[num11][num12]);
-			kNrm[num11][num12] = Unit(kAcc[num11][num12]);
-			kAccB[num11][num12] = Vector3.zero;
-			kAcc[num11][num12] = Vector3.zero;
+			skinBody = SkinRange;
+			idealBody = IdealRange;
 		}
-		for (int k = 0; k < NormalSmooth; k++)
+		SbContactPar.For(ringPar, 0, rvCount, 64, skinBody);
+		if (idCount == 0)
 		{
-			Smooth(kAccB, kNrmB);
-			Smooth(kAcc, kNrm);
+			return;
+		}
+		if (idLevelBad)
+		{
+			for (int l = 0; l < idCount; l++)
+			{
+				IdealEnsure(N0 + idList[l]);
+			}
+			return;
+		}
+		int num6 = idLevelTop + 2;
+		if (idLvlStart.Length < num6)
+		{
+			idLvlStart = new int[num6];
+		}
+		Array.Clear(idLvlStart, 0, num6);
+		for (int m = 0; m < idCount; m++)
+		{
+			idLvlStart[idLevel[idList[m]] + 1]++;
+		}
+		for (int n2 = 1; n2 < num6; n2++)
+		{
+			idLvlStart[n2] += idLvlStart[n2 - 1];
+		}
+		for (int num7 = 0; num7 < idCount; num7++)
+		{
+			int num8 = idList[num7];
+			idOrder[idLvlStart[idLevel[num8]]++] = num8;
+		}
+		for (int num9 = num6 - 1; num9 > 0; num9--)
+		{
+			idLvlStart[num9] = idLvlStart[num9 - 1];
+		}
+		idLvlStart[0] = 0;
+		int num10 = ((ringPar != null) ? ringPar.Takers : 1);
+		if (laneA.Length < num10)
+		{
+			laneA = new float[num10][];
+			laneB = new float[num10][];
+			for (int num11 = 0; num11 < num10; num11++)
+			{
+				laneA[num11] = new float[15];
+				laneB[num11] = new float[15];
+			}
+		}
+		for (int num12 = 1; num12 <= idLevelTop; num12++)
+		{
+			SbContactPar.For(ringPar, idLvlStart[num12], idLvlStart[num12 + 1], 32, idealBody);
+		}
+	}
+
+	/// <summary>Vertex x and every parent its ideal frame takes, noted once
+	/// per RingPrepare: its skin if not filled yet, its ideal frame if due.</summary>
+	private void RingNeed(int x)
+	{
+		if (rvStamp[x] == rvNow)
+		{
+			return;
+		}
+		rvStamp[x] = rvNow;
+		if (vMStamp[x] != vMNow)
+		{
+			rvList[rvCount++] = x;
+		}
+		int num = x - N0;
+		if (idealOn && num >= 0 && idStamp[num] != idPhase)
+		{
+			RingNeed(ParA[num]);
+			RingNeed(ParB[num]);
+			idList[idCount++] = num;
+		}
+	}
+
+	private void SkinRange(int a0, int b0, int w)
+	{
+		for (int i = a0; i < b0; i++)
+		{
+			VertexSkin(rvList[i]);
+		}
+	}
+
+	private void IdealRange(int a0, int b0, int w)
+	{
+		float[] array = laneA[w];
+		float[] array2 = laneB[w];
+		for (int i = a0; i < b0; i++)
+		{
+			IdealOne(N0 + idOrder[i], array, array2);
+		}
+	}
+
+	/// <summary>Each refined vertex's level: one above its higher parent (an
+	/// original one is level 0). A parent not before its child (none is
+	/// built so) leaves the ideal frames to the plain order.</summary>
+	private void IdealLevels()
+	{
+		int m = M;
+		if (idLevelFor == ParA && idLevelN0 == N0 && idLevel.Length == m)
+		{
+			return;
+		}
+		idLevel = new int[m];
+		idLevelTop = 0;
+		idLevelBad = false;
+		for (int i = 0; i < m; i++)
+		{
+			int num = ParA[i] - N0;
+			int num2 = ParB[i] - N0;
+			if (num >= i || num2 >= i)
+			{
+				idLevelBad = true;
+			}
+			int num3 = Math.Max((num >= 0 && num < i) ? idLevel[num] : 0, (num2 >= 0 && num2 < i) ? idLevel[num2] : 0) + 1;
+			idLevel[i] = num3;
+			if (num3 > idLevelTop)
+			{
+				idLevelTop = num3;
+			}
+		}
+		idLevelFor = ParA;
+		idLevelN0 = N0;
+	}
+
+	private void RingNormals()
+	{
+		int count0 = ringTris.Count;
+		if (fOkA.Length < count0)
+		{
+			fOkA = new byte[count0 + count0 / 2 + 16];
+			fA = new float[3 * fOkA.Length];
+		}
+		if (face1Body == null)
+		{
+			face1Body = Faces1;
+		}
+		SbContactPar.For(ringPar, 0, count0, 64, face1Body);
+		for (int i = 0; i < count0; i++)
+		{
+			triMark[ringTris[i] / 3] = false;
+		}
+		if (ringHalfBody == null)
+		{
+			ringHalfBody = RingHalves;
+		}
+		SbContactPar.For(ringPar, 0, 2, 1, ringHalfBody);
+	}
+
+	/// <summary>The ring keys' normals from their faces', as two independent
+	/// halves (spread over the contact team when there is one): 0 = the bent
+	/// shape's (fB into kAccB, kNrmB), 1 = the drawn one's (fA into kAcc,
+	/// kNrm). The halves write no shared array; each sums its faces in ring
+	/// order, normalises, then smooths NormalSmooth times.</summary>
+	private void RingHalves(int h0, int h1, int w)
+	{
+		for (int h = h0; h < h1; h++)
+		{
+			float[] f = (h == 0) ? fB : fA;
+			Vector3[][] acc = (h == 0) ? kAccB : kAcc;
+			Vector3[][] nrm = (h == 0) ? kNrmB : kNrm;
+			int count = ringTris.Count;
+			for (int i = 0; i < count; i++)
+			{
+				if (fOkA[i] == 0)
+				{
+					continue;
+				}
+				int num = ringTris[i];
+				float num3 = f[3 * i];
+				float num4 = f[3 * i + 1];
+				float num5 = f[3 * i + 2];
+				for (int j = 0; j < 3; j++)
+				{
+					int num8 = zoneTri[num + j];
+					int num9 = keyPart[num8];
+					int num10 = keyId[num8];
+					if (num9 >= 0 && num10 >= 0 && num10 < kRing[num9].Length && kRing[num9][num10])
+					{
+						Vector3[] obj = acc[num9];
+						obj[num10].x += num3;
+						obj[num10].y += num4;
+						obj[num10].z += num5;
+					}
+				}
+			}
+			foreach (int ringKey in ringKeys)
+			{
+				int num11 = ringKey >> 24;
+				int num12 = ringKey & 0xFFFFFF;
+				nrm[num11][num12] = Unit(acc[num11][num12]);
+				acc[num11][num12] = Vector3.zero;
+			}
+			for (int k = 0; k < NormalSmooth; k++)
+			{
+				Smooth(acc, nrm);
+			}
 		}
 	}
 
@@ -2743,128 +3206,276 @@ internal sealed class SbContactRefineMesh
 		}
 	}
 
+	/// <summary>The exact skin of the refined vertices. From RingParMin of
+	/// them on a contact team, level by level (IdealLevels: a vertex comes
+	/// after both its parents): every skin matrix they read first
+	/// (VertexSkin, SkinPre), then each level's vertices side by side, each
+	/// with its own scratch - every vertex reads only its parents and writes
+	/// only its own slots, so the result is the plain order's to the bit.</summary>
 	private void SkinMidManaged(bool haveN, bool haveT)
 	{
+		SbContactPar sbContactPar = null;
+		if (M >= RingParMin)
+		{
+			IdealLevels();
+			if (!idLevelBad && idLevelTop > 0)
+			{
+				sbContactPar = SbContactPar.Take();
+			}
+		}
+		if (sbContactPar == null)
+		{
+			for (int i = 0; i < M; i++)
+			{
+				SkinMidOne(i, skA, skB, haveN, haveT);
+			}
+			return;
+		}
+		try
+		{
+			SkinOrder();
+			int takers = sbContactPar.Takers;
+			if (skLaneA.Length < takers)
+			{
+				skLaneA = new float[takers][];
+				skLaneB = new float[takers][];
+				for (int j = 0; j < takers; j++)
+				{
+					skLaneA[j] = new float[15];
+					skLaneB[j] = new float[15];
+				}
+			}
+			skHaveN = haveN;
+			skHaveT = haveT;
+			if (skPreBody == null)
+			{
+				skPreBody = SkinPre;
+				skLevelBody = SkinLevel;
+			}
+			SbContactPar.For(sbContactPar, 0, skNeed.Length, 256, skPreBody);
+			for (int k = 1; k <= idLevelTop; k++)
+			{
+				SbContactPar.For(sbContactPar, skLvlStart[k], skLvlStart[k + 1], 64, skLevelBody);
+			}
+		}
+		finally
+		{
+			SbContactPar.Give(sbContactPar);
+		}
+	}
+
+	/// <summary>The refined vertices by level (skOrder, from skLvlStart[level])
+	/// and every vertex their skin reads (skNeed: the original parents once
+	/// each, then the refined ones), made again when the levels are.</summary>
+	private void SkinOrder()
+	{
+		if (skOrderFor == idLevel && skOrder.Length == M)
+		{
+			return;
+		}
+		int m = M;
+		int top = idLevelTop;
+		skLvlStart = new int[top + 2];
+		for (int i = 0; i < m; i++)
+		{
+			skLvlStart[idLevel[i] + 1]++;
+		}
+		for (int j = 1; j < skLvlStart.Length; j++)
+		{
+			skLvlStart[j] += skLvlStart[j - 1];
+		}
+		skOrder = new int[m];
+		int[] array = (int[])skLvlStart.Clone();
+		for (int k = 0; k < m; k++)
+		{
+			skOrder[array[idLevel[k]]++] = k;
+		}
+		bool[] array2 = new bool[N0];
+		List<int> list = new List<int>();
+		for (int l = 0; l < m; l++)
+		{
+			int num = ParA[l];
+			int num2 = ParB[l];
+			if (num >= 0 && num < N0 && !array2[num])
+			{
+				array2[num] = true;
+				list.Add(num);
+			}
+			if (num2 >= 0 && num2 < N0 && !array2[num2])
+			{
+				array2[num2] = true;
+				list.Add(num2);
+			}
+		}
+		for (int num3 = 0; num3 < m; num3++)
+		{
+			list.Add(N0 + num3);
+		}
+		skNeed = list.ToArray();
+		skOrderFor = idLevel;
+	}
+
+	private void SkinPre(int a0, int b0, int w)
+	{
+		int[] array = skNeed;
+		for (int i = a0; i < b0; i++)
+		{
+			VertexSkin(array[i]);
+		}
+	}
+
+	private void SkinLevel(int a0, int b0, int w)
+	{
+		float[] array = skLaneA[w];
+		float[] array2 = skLaneB[w];
+		int[] array3 = skOrder;
+		bool haveN = skHaveN;
+		bool haveT = skHaveT;
+		for (int i = a0; i < b0; i++)
+		{
+			SkinMidOne(array3[i], array, array2, haveN, haveT);
+		}
+	}
+
+	private int[] skOrder = new int[0];
+
+	private int[] skLvlStart = new int[0];
+
+	private int[] skNeed = new int[0];
+
+	private int[] skOrderFor;
+
+	private float[][] skLaneA = new float[0][];
+
+	private float[][] skLaneB = new float[0][];
+
+	private bool skHaveN;
+
+	private bool skHaveT;
+
+	private Action<int, int, int> skPreBody;
+
+	private Action<int, int, int> skLevelBody;
+
+	/// <summary>One refined vertex's exact skin (SkinMidManaged); array and
+	/// array2 are its parents' scratch.</summary>
+	private void SkinMidOne(int i, float[] array, float[] array2, bool haveN, bool haveT)
+	{
 		int n = N0;
-		float[] array = skA;
-		float[] array2 = skB;
 		float[] array3 = skTk;
 		float[] array4 = skHk;
 		float[] array5 = skPk;
 		float[] array6 = vM;
-		for (int i = 0; i < M; i++)
+		int num = n + i;
+		SkParent(ParA[i], array);
+		SkParent(ParB[i], array2);
+		float x = v[num].x;
+		float y = v[num].y;
+		float z = v[num].z;
+		array5[3 * i] = x;
+		array5[3 * i + 1] = y;
+		array5[3 * i + 2] = z;
+		float num2 = x - (array[12] + array2[12]) * 0.5f;
+		float num3 = y - (array[13] + array2[13]) * 0.5f;
+		float num4 = z - (array[14] + array2[14]) * 0.5f;
+		int num5 = 9 * i;
+		for (int j = 0; j < 9; j++)
 		{
-			int num = n + i;
-			SkParent(ParA[i], array);
-			SkParent(ParB[i], array2);
-			float x = v[num].x;
-			float y = v[num].y;
-			float z = v[num].z;
-			array5[3 * i] = x;
-			array5[3 * i + 1] = y;
-			array5[3 * i + 2] = z;
-			float num2 = x - (array[12] + array2[12]) * 0.5f;
-			float num3 = y - (array[13] + array2[13]) * 0.5f;
-			float num4 = z - (array[14] + array2[14]) * 0.5f;
-			int num5 = 9 * i;
-			for (int j = 0; j < 9; j++)
+			array4[num5 + j] = (array[3 + j] + array2[3 + j]) * 0.5f;
+		}
+		float num6 = (array[0] + array2[0]) * 0.5f + (array4[num5] * num2 + array4[num5 + 1] * num3 + array4[num5 + 2] * num4);
+		float num7 = (array[1] + array2[1]) * 0.5f + (array4[num5 + 3] * num2 + array4[num5 + 4] * num3 + array4[num5 + 5] * num4);
+		float num8 = (array[2] + array2[2]) * 0.5f + (array4[num5 + 6] * num2 + array4[num5 + 7] * num3 + array4[num5 + 8] * num4);
+		array3[3 * i] = num6;
+		array3[3 * i + 1] = num7;
+		array3[3 * i + 2] = num8;
+		VertexSkin(num);
+		int num9 = 12 * num;
+		float num10 = array6[num9];
+		float num11 = array6[num9 + 1];
+		float num12 = array6[num9 + 2];
+		float num13 = array6[num9 + 4];
+		float num14 = array6[num9 + 5];
+		float num15 = array6[num9 + 6];
+		float num16 = array6[num9 + 8];
+		float num17 = array6[num9 + 9];
+		float num18 = array6[num9 + 10];
+		float num19 = num14 * num18 - num15 * num17;
+		float num20 = num12 * num17 - num11 * num18;
+		float num21 = num11 * num15 - num12 * num14;
+		float num22 = num15 * num16 - num13 * num18;
+		float num23 = num10 * num18 - num12 * num16;
+		float num24 = num12 * num13 - num10 * num15;
+		float num25 = num13 * num17 - num14 * num16;
+		float num26 = num11 * num16 - num10 * num17;
+		float num27 = num10 * num14 - num11 * num13;
+		float num28 = num10 * num19 + num11 * num22 + num12 * num25;
+		if ((!(num28 > 1E-30f) && !(num28 < -1E-30f)) || !Fin(num28))
+		{
+			SkKeep(i, num, num9);
+			return;
+		}
+		float num29 = 1f / num28;
+		float num30 = num6 - array6[num9 + 3];
+		float num31 = num7 - array6[num9 + 7];
+		float num32 = num8 - array6[num9 + 11];
+		float num33 = (num19 * num30 + num20 * num31 + num21 * num32) * num29 - dlv[3 * num];
+		float num34 = (num22 * num30 + num23 * num31 + num24 * num32) * num29 - dlv[3 * num + 1];
+		float num35 = (num25 * num30 + num26 * num31 + num27 * num32) * num29 - dlv[3 * num + 2];
+		float num36 = num33 - x;
+		float num37 = num34 - y;
+		float num38 = num35 - z;
+		float num39 = num36 * num36 + num37 * num37 + num38 * num38;
+		if (Fin(num33) && Fin(num34) && Fin(num35) && num39 <= skCap2)
+		{
+			v[num].x = num33;
+			v[num].y = num34;
+			v[num].z = num35;
+			float num40 = ((!(num28 < 0f)) ? 1 : (-1));
+			if (haveN)
 			{
-				array4[num5 + j] = (array[3 + j] + array2[3 + j]) * 0.5f;
-			}
-			float num6 = (array[0] + array2[0]) * 0.5f + (array4[num5] * num2 + array4[num5 + 1] * num3 + array4[num5 + 2] * num4);
-			float num7 = (array[1] + array2[1]) * 0.5f + (array4[num5 + 3] * num2 + array4[num5 + 4] * num3 + array4[num5 + 5] * num4);
-			float num8 = (array[2] + array2[2]) * 0.5f + (array4[num5 + 6] * num2 + array4[num5 + 7] * num3 + array4[num5 + 8] * num4);
-			array3[3 * i] = num6;
-			array3[3 * i + 1] = num7;
-			array3[3 * i + 2] = num8;
-			VertexSkin(num);
-			int num9 = 12 * num;
-			float num10 = array6[num9];
-			float num11 = array6[num9 + 1];
-			float num12 = array6[num9 + 2];
-			float num13 = array6[num9 + 4];
-			float num14 = array6[num9 + 5];
-			float num15 = array6[num9 + 6];
-			float num16 = array6[num9 + 8];
-			float num17 = array6[num9 + 9];
-			float num18 = array6[num9 + 10];
-			float num19 = num14 * num18 - num15 * num17;
-			float num20 = num12 * num17 - num11 * num18;
-			float num21 = num11 * num15 - num12 * num14;
-			float num22 = num15 * num16 - num13 * num18;
-			float num23 = num10 * num18 - num12 * num16;
-			float num24 = num12 * num13 - num10 * num15;
-			float num25 = num13 * num17 - num14 * num16;
-			float num26 = num11 * num16 - num10 * num17;
-			float num27 = num10 * num14 - num11 * num13;
-			float num28 = num10 * num19 + num11 * num22 + num12 * num25;
-			if ((!(num28 > 1E-30f) && !(num28 < -1E-30f)) || !Fin(num28))
-			{
-				SkKeep(i, num, num9);
-				continue;
-			}
-			float num29 = 1f / num28;
-			float num30 = num6 - array6[num9 + 3];
-			float num31 = num7 - array6[num9 + 7];
-			float num32 = num8 - array6[num9 + 11];
-			float num33 = (num19 * num30 + num20 * num31 + num21 * num32) * num29 - dlv[3 * num];
-			float num34 = (num22 * num30 + num23 * num31 + num24 * num32) * num29 - dlv[3 * num + 1];
-			float num35 = (num25 * num30 + num26 * num31 + num27 * num32) * num29 - dlv[3 * num + 2];
-			float num36 = num33 - x;
-			float num37 = num34 - y;
-			float num38 = num35 - z;
-			float num39 = num36 * num36 + num37 * num37 + num38 * num38;
-			if (Fin(num33) && Fin(num34) && Fin(num35) && num39 <= skCap2)
-			{
-				v[num].x = num33;
-				v[num].y = num34;
-				v[num].z = num35;
-				float num40 = ((!(num28 < 0f)) ? 1 : (-1));
-				if (haveN)
+				float x2 = this.n[num].x;
+				float y2 = this.n[num].y;
+				float z2 = this.n[num].z;
+				float num41 = array4[num5] * x2 + array4[num5 + 1] * y2 + array4[num5 + 2] * z2;
+				float num42 = array4[num5 + 3] * x2 + array4[num5 + 4] * y2 + array4[num5 + 5] * z2;
+				float num43 = array4[num5 + 6] * x2 + array4[num5 + 7] * y2 + array4[num5 + 8] * z2;
+				float num44 = num19 * num41 + num20 * num42 + num21 * num43;
+				float num45 = num22 * num41 + num23 * num42 + num24 * num43;
+				float num46 = num25 * num41 + num26 * num42 + num27 * num43;
+				float num47 = (float)Math.Sqrt(num44 * num44 + num45 * num45 + num46 * num46);
+				if (num47 > 1E-20f && Fin(num47))
 				{
-					float x2 = this.n[num].x;
-					float y2 = this.n[num].y;
-					float z2 = this.n[num].z;
-					float num41 = array4[num5] * x2 + array4[num5 + 1] * y2 + array4[num5 + 2] * z2;
-					float num42 = array4[num5 + 3] * x2 + array4[num5 + 4] * y2 + array4[num5 + 5] * z2;
-					float num43 = array4[num5 + 6] * x2 + array4[num5 + 7] * y2 + array4[num5 + 8] * z2;
-					float num44 = num19 * num41 + num20 * num42 + num21 * num43;
-					float num45 = num22 * num41 + num23 * num42 + num24 * num43;
-					float num46 = num25 * num41 + num26 * num42 + num27 * num43;
-					float num47 = (float)Math.Sqrt(num44 * num44 + num45 * num45 + num46 * num46);
-					if (num47 > 1E-20f && Fin(num47))
-					{
-						float num48 = num40 / num47;
-						this.n[num].x = num44 * num48;
-						this.n[num].y = num45 * num48;
-						this.n[num].z = num46 * num48;
-					}
-				}
-				if (haveT)
-				{
-					float x3 = t[num].x;
-					float y3 = t[num].y;
-					float z3 = t[num].z;
-					float num49 = array4[num5] * x3 + array4[num5 + 1] * y3 + array4[num5 + 2] * z3;
-					float num50 = array4[num5 + 3] * x3 + array4[num5 + 4] * y3 + array4[num5 + 5] * z3;
-					float num51 = array4[num5 + 6] * x3 + array4[num5 + 7] * y3 + array4[num5 + 8] * z3;
-					float num52 = num19 * num49 + num20 * num50 + num21 * num51;
-					float num53 = num22 * num49 + num23 * num50 + num24 * num51;
-					float num54 = num25 * num49 + num26 * num50 + num27 * num51;
-					float num55 = (float)Math.Sqrt(num52 * num52 + num53 * num53 + num54 * num54);
-					if (num55 > 1E-20f && Fin(num55))
-					{
-						float num56 = num40 / num55;
-						t[num].x = num52 * num56;
-						t[num].y = num53 * num56;
-						t[num].z = num54 * num56;
-					}
+					float num48 = num40 / num47;
+					this.n[num].x = num44 * num48;
+					this.n[num].y = num45 * num48;
+					this.n[num].z = num46 * num48;
 				}
 			}
-			else
+			if (haveT)
 			{
-				SkKeep(i, num, num9);
+				float x3 = t[num].x;
+				float y3 = t[num].y;
+				float z3 = t[num].z;
+				float num49 = array4[num5] * x3 + array4[num5 + 1] * y3 + array4[num5 + 2] * z3;
+				float num50 = array4[num5 + 3] * x3 + array4[num5 + 4] * y3 + array4[num5 + 5] * z3;
+				float num51 = array4[num5 + 6] * x3 + array4[num5 + 7] * y3 + array4[num5 + 8] * z3;
+				float num52 = num19 * num49 + num20 * num50 + num21 * num51;
+				float num53 = num22 * num49 + num23 * num50 + num24 * num51;
+				float num54 = num25 * num49 + num26 * num50 + num27 * num51;
+				float num55 = (float)Math.Sqrt(num52 * num52 + num53 * num53 + num54 * num54);
+				if (num55 > 1E-20f && Fin(num55))
+				{
+					float num56 = num40 / num55;
+					t[num].x = num52 * num56;
+					t[num].y = num53 * num56;
+					t[num].z = num54 * num56;
+				}
 			}
+		}
+		else
+		{
+			SkKeep(i, num, num9);
 		}
 	}
 

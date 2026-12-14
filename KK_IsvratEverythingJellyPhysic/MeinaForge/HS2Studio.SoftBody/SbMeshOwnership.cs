@@ -37,6 +37,16 @@ internal sealed class SbMeshOwnership
 
 	internal int[] AffectedVerts;
 
+	// A third party's copy of the working mesh taken as the original
+	// (SbSoft.TakeShapeCopy): how many times, and whether the physics'
+	// shape of the body is still to be blended anew (SbSoft.Reblend).
+	internal int ShapesTaken;
+
+	internal bool ShapesDirty;
+
+	// A garment: ShapesTaken at the last check (SbSoft.TakeSettledEdit).
+	internal int EditSeen = -1;
+
 	internal int RefinedN0;
 
 	internal Vector3[] RefinedRestV;

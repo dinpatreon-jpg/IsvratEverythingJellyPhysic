@@ -27,6 +27,16 @@ internal sealed class SbVolumeCage
 
 	internal float[] FreeDepth;
 
+	/// <summary>Each node's share of a move of the whole breast out of a
+	/// body's way (SbVolume.ContactShift): all of it on the surface, half
+	/// of it half way in, none on the chest and none on the rim - the
+	/// breast is held there.</summary>
+	internal float[] MoveShare;
+
+	/// <summary>Where the rim's ring starts among the surface points (it
+	/// runs to SurfaceCount).</summary>
+	internal int RimStart;
+
 	internal int SurfaceCount;
 
 	internal float RestAdjustment;
@@ -96,7 +106,9 @@ internal sealed class SbVolumeCage
 			SurfaceCount = count,
 			Points = new SbV3[count * 3],
 			Pinned = new bool[count * 3],
-			FreeDepth = new float[count * 3]
+			FreeDepth = new float[count * 3],
+			MoveShare = new float[count * 3],
+			RimStart = array3[3]
 		};
 		SbV3 sbV = default(SbV3);
 		for (int m = array3[3]; m < count; m++)
@@ -129,6 +141,7 @@ internal sealed class SbVolumeCage
 				bool flag = num16 >= array3[3];
 				sbVolumeCage.Pinned[num18] = num15 == 0 || (flag && num15 == 1);
 				sbVolumeCage.FreeDepth[num18] = (flag ? 0.2f : num17);
+				sbVolumeCage.MoveShare[num18] = ((sbVolumeCage.Pinned[num18] || flag) ? 0f : num17);
 			}
 		}
 		List<int> list4 = new List<int>();

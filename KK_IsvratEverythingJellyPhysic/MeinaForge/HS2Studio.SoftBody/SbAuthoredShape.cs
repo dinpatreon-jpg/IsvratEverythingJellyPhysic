@@ -28,12 +28,27 @@ internal static class SbAuthoredShape
 		}
 		Init(source);
 		int count = list.Count;
+		// The game's own gravity, elasticity and stiffness (another plugin's
+		// in the DynamicBone are for when it runs: the part off here).
+		SbBreastPhysicsController.GameValues(bulk, list);
+		float[] elasticity = bulk.GameElasticity;
+		float[] stiffness = bulk.GameStiffness;
 		SbAuthoredShapeState sbAuthoredShapeState = bulk.AuthoredShape;
-		bool flag = false;
 		if (sbAuthoredShapeState == null || sbAuthoredShapeState.Position.Length != count)
 		{
 			SbAuthoredShapeState sbAuthoredShapeState2 = sbAuthoredShapeState;
-			flag = sbAuthoredShapeState2 != null && sbAuthoredShapeState2.Position.Length == 0;
+			// Another chain of bones starts the tissue again; taking the part
+			// over from the game's own pose (an empty state) does not. The
+			// game's values in the DynamicBone (gravity, force, elasticity,
+			// stiffness, weight) are not a reason: they only change the shape
+			// at rest below, which the tissue follows as it follows the body.
+			// A Timeline track on them (KKPE's breast gravity or force)
+			// changes them every frame: a start again on each change would
+			// hold the breast still and its contact empty while it plays.
+			if ((sbAuthoredShapeState2 == null || sbAuthoredShapeState2.Position.Length != 0) && bulk.Tissue != null)
+			{
+				bulk.Tissue.Ready = false;
+			}
 			sbAuthoredShapeState = new SbAuthoredShapeState
 			{
 				Position = new Vector3[count],
@@ -70,19 +85,17 @@ internal static class SbAuthoredShape
 		}
 		Vector3 position = list[0].Transform.position;
 		float num = ((source.Root != null) ? Mathf.Abs(source.Root.lossyScale.x) : 1f);
-		Vector3 vector = (flag3 ? source.Gravity : Vector3.zero);
+		Vector3 vector = (flag3 ? bulk.GameGravity : Vector3.zero);
 		sbAuthoredShapeState.NativeGravity = ((num > 1E-08f) ? vector : Vector3.zero);
 		Quaternion rotation = bulk.DrivenBone.rotation;
 		Vector3 bx = rotation * bulk.MorphAxisXLocal;
 		Vector3 by = rotation * bulk.MorphAxisYLocal;
 		Vector3 bz = rotation * bulk.MorphAxisZLocal;
 		vector *= num;
-		float num2 = source.Gravity.sqrMagnitude + source.GetWeight();
 		float weight = source.GetWeight();
 		for (int i = 0; i < count; i++)
 		{
 			DynamicBone_Ver02.Particle particle = list[i];
-			num2 += (float)(i + 1) * (particle.Elasticity + 3f * particle.Stiffness);
 			if (particle.Transform != null)
 			{
 				Matrix4x4 localToWorldMatrix = particle.Transform.localToWorldMatrix;
@@ -104,11 +117,6 @@ internal static class SbAuthoredShape
 				sbAuthoredShapeState.Offset[i] = sbAuthoredShapeState.Matrix[particle.ParentIndex].MultiplyVector((particle.Transform != null) ? particle.LocalPosition : particle.EndOffset);
 			}
 		}
-		if (num2 != sbAuthoredShapeState.ParameterKey && !flag && bulk.Tissue != null)
-		{
-			bulk.Tissue.Ready = false;
-		}
-		sbAuthoredShapeState.ParameterKey = num2;
 		if (!flag3)
 		{
 			sbAuthoredShapeState.ResidualMm = 0f;
@@ -128,8 +136,8 @@ internal static class SbAuthoredShape
 					Vector3 vector2 = sbAuthoredShapeState.Position[k];
 					Vector3 vector3 = vector2 + vector;
 					Vector3 vector4 = sbAuthoredShapeState.Position[parentIndex] + sbAuthoredShapeState.Offset[k];
-					float num4 = Mathf.Lerp(1f, particle2.Stiffness, weight);
-					vector3 += (vector4 - vector3) * particle2.Elasticity;
+					float num4 = Mathf.Lerp(1f, stiffness[k], weight);
+					vector3 += (vector4 - vector3) * elasticity[k];
 					float maxLength = sbAuthoredShapeState.Length[k] * (1f - num4) * 2f;
 					if (num4 > 0f)
 					{

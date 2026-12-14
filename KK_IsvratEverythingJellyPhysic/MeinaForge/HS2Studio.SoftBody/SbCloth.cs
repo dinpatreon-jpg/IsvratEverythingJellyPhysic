@@ -190,7 +190,45 @@ internal static class SbCloth
 				continue;
 			}
 			SbOriginalMeshData original = SbSoft.GetOriginal(item);
-			if (original == null || original.BlendWeights == null || SbSoft.IsForeignMeshInstance(item, original))
+			if (original == null || SbSoft.IsForeignMeshInstance(item, original))
+			{
+				continue;
+			}
+			if (SbSoft.TakeSettledEdit(item))
+			{
+				// Another plugin reshaped the garment where it follows the
+				// flesh (SbSoft.UseSource): bound again on the new shape.
+				SbSkin.JoinPipelinedJobs();
+				SbClothBuildResult edited = SbClothBuildResult.Failed;
+				if (SbSkin.ClearClothRegionsForRebind(owner, item))
+				{
+					try
+					{
+						edited = BuildAndLog(owner, item, "rebind after another plugin reshaped it");
+					}
+					catch (Exception ex2)
+					{
+						SbMain.Log.LogInfo("[SoftBody][ClothFollow] " + item.name + " exception while rebinding. Restoring the original mesh and rebuilding: " + ex2);
+						edited = SbClothBuildResult.Failed;
+					}
+					if (edited == SbClothBuildResult.Applied)
+					{
+						continue;
+					}
+					SbSkin.ReleaseRegionsForSmr(item);
+					owner.ClothSmrs.Remove(item);
+				}
+				if (edited == SbClothBuildResult.Failed)
+				{
+					if (list == null)
+					{
+						list = new List<SkinnedMeshRenderer>();
+					}
+					list.Add(item);
+				}
+				continue;
+			}
+			if (original.BlendWeights == null)
 			{
 				continue;
 			}

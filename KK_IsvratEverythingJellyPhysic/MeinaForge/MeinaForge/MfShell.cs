@@ -17,16 +17,14 @@ namespace MeinaForge;
 /// character it shows (the one selected in the Workspace) and the input
 /// blocking under it.
 ///
-/// Config, section [UI]: UiScale (window size), StrengthMax (top of every
-/// strength slider), OpenShortcut, QuickX / QuickY (window position).
+/// Config, section [UI]: UiScale (window size), OpenShortcut, QuickX /
+/// QuickY (window position).
 /// </summary>
 internal static class MfShell
 {
 	private const int WindowId = 880421;
 
 	private static ConfigEntry<float> _cfgScale;
-
-	private static ConfigEntry<float> _cfgStrengthMax;
 
 	private static ConfigEntry<KeyboardShortcut> _cfgShortcut;
 
@@ -72,23 +70,6 @@ internal static class MfShell
 		}
 	}
 
-	/// <summary>Top of every strength slider: 2 = 200 % ... 5 = 500 %. The
-	/// engines' own ceilings still limit what is drawn.</summary>
-	internal static float StrengthMaxSetting
-	{
-		get
-		{
-			return (_cfgStrengthMax != null) ? Mathf.Clamp(_cfgStrengthMax.Value, 2f, 5f) : 2f;
-		}
-		set
-		{
-			if (_cfgStrengthMax != null)
-			{
-				_cfgStrengthMax.Value = Mathf.Clamp(value, 2f, 5f);
-			}
-		}
-	}
-
 	private static float S(float v)
 	{
 		return MfTheme.S(v);
@@ -98,7 +79,6 @@ internal static class MfShell
 	{
 		ConfigFile config = plugin.Config;
 		_cfgScale = config.Bind("UI", "UiScale", 1f, "Size of the window (settings page: Window / Size).");
-		_cfgStrengthMax = config.Bind("UI", "StrengthMax", 2f, new ConfigDescription("Top of the strength sliders: 2 = 200 %, up to 5 = 500 %.", new AcceptableValueRange<float>(2f, 5f)));
 		_cfgShortcut = config.Bind("UI", "OpenShortcut", KeyboardShortcut.Empty, "Shortcut that opens and closes the IsvratEverythingJellyPhysic window (none by default). Ignored while typing.");
 		_cfgX = config.Bind("UI", "QuickX", 140f, "Window position (X).");
 		_cfgY = config.Bind("UI", "QuickY", 140f, "Window position (Y).");
@@ -145,7 +125,9 @@ internal static class MfShell
 
 	internal static void OnUpdate()
 	{
-		if (ShortcutDown(_cfgShortcut))
+		// The OpenShortcut set to Ctrl+J itself would toggle the window twice
+		// in one frame: the bone engine opens it on its GUI hotkey too.
+		if (ShortcutDown(_cfgShortcut) && !SameAsGuiHotkey())
 		{
 			ToggleQuick();
 		}
@@ -161,8 +143,14 @@ internal static class MfShell
 		return value.MainKey != 0 && value.IsDown() && !TypingInField();
 	}
 
+	private static bool SameAsGuiHotkey()
+	{
+		ConfigEntry<KeyboardShortcut> gui = KK_BellyThighPhysics.BellyThighPhysicsPlugin.GuiHotkey;
+		return gui != null && _cfgShortcut != null && gui.Value.Equals(_cfgShortcut.Value);
+	}
+
 	/// <summary>A text field has the keyboard (IMGUI or uGUI): shortcuts wait.</summary>
-	private static bool TypingInField()
+	internal static bool TypingInField()
 	{
 		if (GUIUtility.keyboardControl != 0)
 		{
@@ -247,6 +235,63 @@ internal static class MfShell
 	// Drawing
 	// ------------------------------------------------------------------
 
+	// ------------------------------------------------------------------
+	// The config is written once a press in the window ends
+	// ------------------------------------------------------------------
+
+	/// <summary>The config file held unwritten while a mouse button pressed
+	/// in the window is down: a slider drag or a window move changes values
+	/// on every step, and BepInEx writes the whole file on each change.</summary>
+	private static ConfigFile _heldFile;
+
+	private static bool _heldDirty;
+
+	private static void ConfigHold()
+	{
+		ConfigFile f = (_cfgX != null) ? _cfgX.ConfigFile : null;
+		if (f == null || _heldFile != null || !f.SaveOnConfigSet)
+		{
+			return;
+		}
+		_heldFile = f;
+		_heldDirty = false;
+		f.SettingChanged += OnHeldChanged;
+		f.SaveOnConfigSet = false;
+	}
+
+	private static void OnHeldChanged(object sender, SettingChangedEventArgs e)
+	{
+		_heldDirty = true;
+	}
+
+	/// <summary>Writes the held file once, if anything changed in it.</summary>
+	private static void ConfigHoldRelease()
+	{
+		ConfigFile f = _heldFile;
+		if (f == null)
+		{
+			return;
+		}
+		_heldFile = null;
+		f.SettingChanged -= OnHeldChanged;
+		f.SaveOnConfigSet = true;
+		if (_heldDirty)
+		{
+			_heldDirty = false;
+			try
+			{
+				f.Save();
+				// With a scene open the save wrote the scene's values too:
+				// the user's own go back into the file.
+				KK_BellyThighPhysics.JellySceneSettings.AfterHeldSave(f);
+			}
+			catch (Exception ex)
+			{
+				MfPlugin.Log?.LogWarning("Config save failed: " + ex.Message);
+			}
+		}
+	}
+
 	internal static void OnGUI()
 	{
 		if (_dropKeyboardFocus)
@@ -257,6 +302,7 @@ internal static class MfShell
 		MfTheme.ClearHotControlIfWindowHidden(_open);
 		if (!_open || !StudioAPI.InsideStudio)
 		{
+			ConfigHoldRelease();
 			MfInputBlocker.Tick(wantBlocked: false);
 			return;
 		}
@@ -266,12 +312,14 @@ internal static class MfShell
 		if (over && (Input.GetMouseButtonDown(0) || Input.GetMouseButtonDown(1) || Input.GetMouseButtonDown(2)))
 		{
 			_pointerCaptured = true;
+			ConfigHold();
 		}
 		if (!Input.GetMouseButton(0) && !Input.GetMouseButton(1) && !Input.GetMouseButton(2))
 		{
 			_pointerCaptured = false;
+			ConfigHoldRelease();
 		}
-		MfInputBlocker.Tick(over || _pointerCaptured);
+		MfInputBlocker.Tick(over || _pointerCaptured, _pointerCaptured);
 	}
 
 	/// <summary>Draws the window; true while the mouse is over it.</summary>

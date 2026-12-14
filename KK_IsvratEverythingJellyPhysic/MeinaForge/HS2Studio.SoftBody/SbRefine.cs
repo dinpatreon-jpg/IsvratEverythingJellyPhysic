@@ -144,21 +144,6 @@ internal sealed class SbRefine
 		};
 	}
 
-	internal void Positions(SbV3[] P, SbV3[] Nrm)
-	{
-		for (int i = N0; i < N; i++)
-		{
-			int num = ParA[i - N0];
-			int num2 = ParB[i - N0];
-			SbV3 sbV = Nrm[num];
-			SbV3 sbV2 = Nrm[num2];
-			P[i] = Mid(P[num], P[num2], sbV, sbV2);
-			SbV3 sbV3 = sbV + sbV2;
-			float num3 = (float)Math.Sqrt(sbV3.Sqr);
-			Nrm[i] = ((num3 > 1E-12f) ? (sbV3 * (1f / num3)) : sbV);
-		}
-	}
-
 	internal void SurfaceNormals(SbV3[] P, SbV3[] given, SbV3[] outN)
 	{
 		for (int i = 0; i < N0; i++)
@@ -202,54 +187,6 @@ internal sealed class SbRefine
 			float num3 = (float)Math.Sqrt(sbV3.Sqr);
 			Nrm[i] = ((num3 > 1E-12f) ? (sbV3 * (1f / num3)) : sbV);
 		}
-	}
-
-	internal void Positions(SbV3[] P, SbV3[] Nrm, bool[] need)
-	{
-		for (int i = N0; i < N; i++)
-		{
-			if (need[i])
-			{
-				int num = ParA[i - N0];
-				int num2 = ParB[i - N0];
-				SbV3 sbV = Nrm[num];
-				SbV3 sbV2 = Nrm[num2];
-				P[i] = Mid(P[num], P[num2], sbV, sbV2);
-				SbV3 sbV3 = sbV + sbV2;
-				float num3 = (float)Math.Sqrt(sbV3.Sqr);
-				Nrm[i] = ((num3 > 1E-12f) ? (sbV3 * (1f / num3)) : sbV);
-			}
-		}
-	}
-
-	internal float[] Spread(float[] v)
-	{
-		if (v == null)
-		{
-			return null;
-		}
-		float[] array = new float[N];
-		Array.Copy(v, array, Math.Min(N0, v.Length));
-		for (int i = N0; i < N; i++)
-		{
-			array[i] = 0.5f * (array[ParA[i - N0]] + array[ParB[i - N0]]);
-		}
-		return array;
-	}
-
-	internal bool[] Spread(bool[] v)
-	{
-		if (v == null)
-		{
-			return null;
-		}
-		bool[] array = new bool[N];
-		Array.Copy(v, array, Math.Min(N0, v.Length));
-		for (int i = N0; i < N; i++)
-		{
-			array[i] = array[ParA[i - N0]] && array[ParB[i - N0]];
-		}
-		return array;
 	}
 
 	internal static SbV3 Mid(SbV3 a, SbV3 b, SbV3 na, SbV3 nb)

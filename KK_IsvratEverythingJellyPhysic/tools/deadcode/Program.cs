@@ -7,7 +7,9 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 // Roots: plugin entry types ([BepInPlugin]), Harmony patch classes, Unity
 // messages, overrides / interface implementations of external members,
 // operators, finalizers, static constructors, Harmony methods named by a
-// string in their own class (reflection). Everything reached from them by
+// string in their own class (reflection), the public API other plugins
+// call by reflection (public members of public types in namespace
+// IsvratJelly). Everything reached from them by
 // symbol references stays;
 // every other member / type declared in source is removed.
 // Usage: deadcode <projectDir> <refs.txt> [--apply] [--report path] [--why A,B]
@@ -344,6 +346,8 @@ foreach (var s in declared.Keys)
         if (m2.GetAttributes().Any(IsHarmonyAttr)) Reach(m2);
     }
     if (s is IMethodSymbol && s.ContainingType != null && s.ContainingType.DeclaringSyntaxReferences.Any(r => literalsByTree.TryGetValue(r.SyntaxTree, out var lits) && lits.Contains(s.Name))) Reach(s);
+    if (s is IMethodSymbol api && api.DeclaredAccessibility == Accessibility.Public && api.ContainingType != null
+        && api.ContainingType.DeclaredAccessibility == Accessibility.Public && api.ContainingNamespace?.ToDisplayString() == "IsvratJelly") Reach(api);
 }
 
 // Per-type roots applied when a type becomes reachable.

@@ -907,7 +907,7 @@ internal static class SbAccessoryFollow
 				}
 			}
 		}
-		// One line per bind, ~8 s later: how far the accessories really rode.
+		// One line per bind, 30 s later: how far the accessories really rode.
 		if (!h.Reported && h.Kids.Length > 0 && Time.unscaledTime - h.BoundAt > 30f)
 		{
 			h.Reported = true;

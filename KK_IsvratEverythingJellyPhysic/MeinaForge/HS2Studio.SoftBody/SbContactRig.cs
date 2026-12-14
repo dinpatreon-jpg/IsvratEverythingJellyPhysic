@@ -23,7 +23,7 @@ internal sealed class SbContactRig
 			return null;
 		}
 		SkinnedMeshRenderer skinnedMeshRenderer = SbGame.BodyRenderer(c.ChaControl);
-		if (rigs.TryGetValue(c, out var value) && value != null && skinnedMeshRenderer != null && value.Mesh == skinnedMeshRenderer.sharedMesh && value.Bones == skinnedMeshRenderer.bones.Length)
+		if (rigs.TryGetValue(c, out var value) && value != null && skinnedMeshRenderer != null && value.Mesh == skinnedMeshRenderer.sharedMesh && value.Bones == SbGame.BonesNow(skinnedMeshRenderer).Length)
 		{
 			return value;
 		}

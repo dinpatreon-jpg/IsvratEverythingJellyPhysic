@@ -19,14 +19,14 @@
          .NET verification (SecurityPermission SkipVerification +
          UnverifiableCode), which antivirus heuristics read as suspicious. -->
     <AllowUnsafeBlocks>False</AllowUnsafeBlocks>
-    <Version>1.0.0</Version>
+    <Version>2.0.0</Version>
     <!-- File details shown in Properties > Details; a DLL without them looks
          anonymous to antivirus reputation checks. -->
     <Company>Isvrat</Company>
     <Authors>Isvrat</Authors>
     <Product>IsvratEverythingJellyPhysic</Product>
     <AssemblyTitle>IsvratEverythingJellyPhysic - soft body physics for Koikatsu Studio</AssemblyTitle>
-    <Description>BepInEx 5 plugin for Koikatsu Studio: soft body physics for breasts, butt, thighs, calves, arms and 27 smaller body zones. Managed code only, no network access.</Description>
+    <Description>BepInEx 5 plugin for Koikatsu Studio: soft body physics on the mesh for breasts, butt, thighs, calves, arms and belly, and 27 bone zones for the rest of the body. Managed code only, no network access.</Description>
     <Copyright>Copyright (c) 2026 Isvrat</Copyright>
     <NeutralLanguage>en</NeutralLanguage>
     <Deterministic>true</Deterministic>
@@ -48,7 +48,7 @@
     <OutputPath>bin\$(Configuration)\KKS\</OutputPath>
     <IntermediateOutputPath>obj\$(Configuration)\KKS\</IntermediateOutputPath>
     <AssemblyTitle>IsvratEverythingJellyPhysic - soft body physics for Koikatsu Sunshine Studio</AssemblyTitle>
-    <Description>BepInEx 5 plugin for Koikatsu Sunshine Studio: soft body physics for breasts, butt, thighs, calves, arms and 27 smaller body zones. Managed code only, no network access.</Description>
+    <Description>BepInEx 5 plugin for Koikatsu Sunshine Studio: soft body physics on the mesh for breasts, butt, thighs, calves, arms and belly, and 27 bone zones for the rest of the body. Managed code only, no network access.</Description>
     <!-- The installed .NET Framework 4.6 targeting pack, if there is one;
          otherwise the SDK takes its reference assemblies package. -->
     <AutomaticallyUseReferenceAssemblyPackages Condition="Exists('$(MSBuildProgramFiles32)\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.6\mscorlib.dll')">false</AutomaticallyUseReferenceAssemblyPackages>

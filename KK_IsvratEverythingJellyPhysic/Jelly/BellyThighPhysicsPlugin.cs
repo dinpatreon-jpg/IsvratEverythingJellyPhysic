@@ -37,7 +37,10 @@ namespace KK_BellyThighPhysics
         /// (also EverythingJelly's). Read only where GUID's data is absent,
         /// cleared where this plugin writes its own.</summary>
         internal const string LegacyDataId = "maksim.kk.bellythighphysics";
-        public const string PluginName = "IsvratEverythingJellyPhysic";
+
+        /// <summary>The global limits every bone zone's strength is tuned at.</summary>
+        internal const float DefaultMaxOffset = 0.193f;
+        internal const float DefaultAxisLimit = 10f;
         private const string PresetHeader = "IsvratEverythingJellyPhysic bone preset v";
         private const string OldPresetHeader = "EverythingJelly preset v";
 
@@ -55,10 +58,6 @@ namespace KK_BellyThighPhysics
 
         /// <summary>The bone zones' own config file (isvrat.kk.bellythighphysics.cfg).</summary>
         private ConfigFile Config;
-
-        /// <summary>Let MeinaForge's SoftBody mesh physics own Breast / Butt / Thigh
-        /// when its region is on for that character.</summary>
-        internal static ConfigEntry<bool> SoftBodyTakeover;
 
         internal static BellyThighPhysicsPlugin Boot(GameObject host, ConfigFile config, MeinaForge.MfLog log, bool classicWindow)
         {
@@ -98,14 +97,13 @@ namespace KK_BellyThighPhysics
             public ConfigEntry<float> AxisY;
             public ConfigEntry<float> AxisZ;
             public ConfigEntry<float> Extra;       // group-specific (Cheek: inward mult)
-            /// <summary>The zone's SoftBody-style settings for new
-            /// characters ("key=value;..."). Empty = derived from the spring
-            /// values above.</summary>
+            /// <summary>The zone's settings for new characters
+            /// ("key=value;...", written by 'Save as defaults'). Empty = the
+            /// zone's standard.</summary>
             public ConfigEntry<string> Tissue;
         }
 
         internal static ConfigEntry<bool> Enabled;
-        internal static ConfigEntry<bool> AffectMales;
         internal static ConfigEntry<bool> EnableOnNewCharacters;
         internal static ConfigEntry<KeyboardShortcut> GuiHotkey;
 
@@ -119,7 +117,6 @@ namespace KK_BellyThighPhysics
         internal static ConfigEntry<float> ColliderSize;
         internal static ConfigEntry<bool> PupilMirror;
         internal static ConfigEntry<int> RevertMode;
-        internal static ConfigEntry<bool> ReapplyBeforeRender;
         internal static ConfigEntry<bool> ForeignBackoff;
         internal static ConfigEntry<bool> FollowStudioSelection;
         internal static ConfigEntry<bool> SkipStudioFkBones;
@@ -129,7 +126,7 @@ namespace KK_BellyThighPhysics
         /// <summary>Accessories ride the flesh on bone-driven limbs (mirrors the
         /// panel's "Accessories follow", set from the Studio side).</summary>
         internal static bool AccessoryCarry = true;
-        internal static ConfigEntry<bool> SelfHeal;
+        internal static readonly string[] PupilSqueezeByNames = { "Lag", "Speed" };
         internal static ConfigEntry<bool> NippleFollow;
 
         // Defaults for new characters, indexed by (int)JiggleGroup.
@@ -138,13 +135,14 @@ namespace KK_BellyThighPhysics
         internal static BellyThighPhysicsController SelectedChar;
 
         // Zones grouped by body area - one row per area, anatomically ordered.
-        internal static readonly string[] ZoneRowNames = { "Head", "Face", "Torso", "Arms", "Legs", "Other" };
+        internal static readonly string[] ZoneRowNames = { "Head", "Torso", "Arms", "Legs", "Other" };
         internal static readonly int[][] ZoneRows =
         {
-            new[] { (int)JiggleGroup.Neck, (int)JiggleGroup.Ears, (int)JiggleGroup.Hair },
-            new[] { (int)JiggleGroup.Brows, (int)JiggleGroup.Eyes, (int)JiggleGroup.Pupil,
-                    (int)JiggleGroup.Nose, (int)JiggleGroup.Cheek, (int)JiggleGroup.Mouth,
-                    (int)JiggleGroup.Lips, (int)JiggleGroup.Chin },
+            // Everything on the head in one row, top down.
+            new[] { (int)JiggleGroup.Hair, (int)JiggleGroup.Brows, (int)JiggleGroup.Eyes,
+                    (int)JiggleGroup.Pupil, (int)JiggleGroup.Nose, (int)JiggleGroup.Ears,
+                    (int)JiggleGroup.Cheek, (int)JiggleGroup.Mouth, (int)JiggleGroup.Lips,
+                    (int)JiggleGroup.Chin, (int)JiggleGroup.Neck },
             new[] { (int)JiggleGroup.Breast, (int)JiggleGroup.Belly, (int)JiggleGroup.Pelvis,
                     (int)JiggleGroup.Back, (int)JiggleGroup.Butt, (int)JiggleGroup.Pussy },
             new[] { (int)JiggleGroup.Shoulder, (int)JiggleGroup.Biceps, (int)JiggleGroup.Elbow,
@@ -153,7 +151,6 @@ namespace KK_BellyThighPhysics
                     (int)JiggleGroup.Calf },
             new[] { (int)JiggleGroup.Clothes },
         };
-        internal static readonly string[] PupilModeNames = { "Stretch", "Squeeze", "Shrink", "Grow", "Random" };
 
         private bool _showGui;
         private bool _showGeneral;
@@ -172,9 +169,7 @@ namespace KK_BellyThighPhysics
         {
             get
             {
-                string dir = Path.Combine(Paths.GameRootPath, "UserData\\IsvratEverythingJellyPhysic\\Jelly");
-                MeinaForge.MfFolders.CarryOver(Path.Combine(Paths.GameRootPath, "UserData\\EverythingJelly"), dir, "*.jelly.txt");
-                return dir;
+                return Path.Combine(Paths.GameRootPath, "UserData\\IsvratEverythingJellyPhysic\\Jelly");
             }
         }
 
@@ -184,38 +179,39 @@ namespace KK_BellyThighPhysics
             Config = _bootConfig;
             Log = _bootLog;
 
-            Enabled = Config.Bind("General", "Enabled", true, "Master toggle for the whole plugin.");
-            // Kept bound so old config files stay valid; physics now always runs
-            // on both sexes.
-            AffectMales = Config.Bind("General", "Affect males", true, "Obsolete - physics always runs on every character.");
+            Enabled = Config.Bind("General", "Enabled", true,
+                "The bone zones on or off for every character. In Studio the window's ON and Turn on switch them back on.");
             EnableOnNewCharacters = Config.Bind("General", "Enable on characters by default", true,
-                "Applies to characters that carry no saved settings - e.g. everyone in a scene built " +
-                "on an install without this plugin. With this off such a scene loads with all physics " +
-                "silently disabled.");
+                "Main game: characters that carry no saved settings start with the bone zones on. " +
+                "In Studio every character starts off until it is switched on in the window.");
             GuiHotkey = Config.Bind("General", "GUI hotkey", new KeyboardShortcut(KeyCode.J, KeyCode.LeftControl),
                 "Opens the in-game settings window.");
             FollowStudioSelection = Config.Bind("General", "Follow Studio selection", true,
-                "Edit whichever character is selected in the Studio Workspace, like BreastPhysicsController does.");
+                "Classic window only: edit whichever character is selected in the Studio Workspace, like BreastPhysicsController does.");
 
             Gravity = Config.Bind("Advanced", "Gravity", 0f,
                 new ConfigDescription("Constant downward pull. Keep at 0 so nothing sags at rest.", new AcceptableValueRange<float>(0f, 2f)));
-            MaxOffset = Config.Bind("Advanced", "Max offset", 0.05f,
-                new ConfigDescription("Hard clamp of bone displacement (game units). Prevents spikes.", new AcceptableValueRange<float>(0.005f, 0.4f)));
+            // Max offset and the axis limits are the base every bone zone's
+            // strength is tuned on (belly, back, pelvis, face...): at 1 / 0.05
+            // the soft zones move about ten times less and look still.
+            MaxOffset = Config.Bind("Advanced", "Max offset", DefaultMaxOffset,
+                new ConfigDescription("Global ceiling of bone displacement (game units), on top of each zone's own cap. The bone zones are tuned at 0.193, where only Hair reaches it; lower values cut every zone's motion.", new AcceptableValueRange<float>(0.005f, 0.2f)));
             // Same kind of multiplier as the per-zone axis gains, just applied to
             // every zone at once - so it gets the same 0..10 range.
-            AxisLimitX = Config.Bind("Advanced", "Axis limit X", 1f,
-                new ConfigDescription("Sideways multiplier for ALL zones (character space). 0 = locked.", new AcceptableValueRange<float>(0f, 10f)));
-            AxisLimitY = Config.Bind("Advanced", "Axis limit Y", 1f,
-                new ConfigDescription("Up/down multiplier for ALL zones (character space). 0 = locked.", new AcceptableValueRange<float>(0f, 10f)));
-            AxisLimitZ = Config.Bind("Advanced", "Axis limit Z", 1f,
-                new ConfigDescription("Front/back multiplier for ALL zones (character space). 0 = locked.", new AcceptableValueRange<float>(0f, 10f)));
+            AxisLimitX = Config.Bind("Advanced", "Axis limit X", DefaultAxisLimit,
+                new ConfigDescription("Sideways multiplier for ALL zones (character space), times each zone's own axis gain (the product is capped at 12). The bone zones are tuned at 10. 0 = locked.", new AcceptableValueRange<float>(0f, 10f)));
+            AxisLimitY = Config.Bind("Advanced", "Axis limit Y", DefaultAxisLimit,
+                new ConfigDescription("Up/down multiplier for ALL zones (character space), times each zone's own axis gain (the product is capped at 12). The bone zones are tuned at 10. 0 = locked.", new AcceptableValueRange<float>(0f, 10f)));
+            AxisLimitZ = Config.Bind("Advanced", "Axis limit Z", DefaultAxisLimit,
+                new ConfigDescription("Front/back multiplier for ALL zones (character space), times each zone's own axis gain (the product is capped at 12). The bone zones are tuned at 10. 0 = locked.", new AcceptableValueRange<float>(0f, 10f)));
             UseColliders = Config.Bind("Advanced", "Use body colliders", false,
-                "Hands, forearms and feet dent the flesh, and characters dent each other. Off by default: " +
-                "it is the most intrusive feature and needs the radii tuned per body.");
+                "Main-game window only: hands, forearms and feet dent the flesh of the zones whose " +
+                "'Collide with bodies' is ticked on their tab (the tick lasts until the character reloads). " +
+                "Zones that take 'Bone zones: contact' use that instead. Off by default.");
             CollisionRadius = Config.Bind("Advanced", "Collision radius", 0.015f,
-                new ConfigDescription("Radius of the simulated flesh particle used for collisions.", new AcceptableValueRange<float>(0.001f, 0.1f)));
+                new ConfigDescription("With Use body colliders: radius of the simulated flesh particle used for collisions.", new AcceptableValueRange<float>(0.001f, 0.1f)));
             ColliderSize = Config.Bind("Advanced", "Collider size", 1.2f,
-                new ConfigDescription("Multiplier for the hand/forearm collider radii. Raise if hands don't reach the flesh.", new AcceptableValueRange<float>(0.25f, 2.5f)));
+                new ConfigDescription("With Use body colliders: multiplier for the hand/forearm collider radii. Raise if hands don't reach the flesh.", new AcceptableValueRange<float>(0.25f, 2.5f)));
             RevertMode = Config.Bind("Advanced", "Offset revert timing", 0,
                 new ConfigDescription(
                     "When the jiggle offset is taken back off the bones.\n" +
@@ -223,33 +219,30 @@ namespace KK_BellyThighPhysics
                     "1 = right after skinning (other tools never see it; if nothing moves, your setup skins later - use 0 or 2).\n" +
                     "2 = end of frame (after rendering).",
                     new AcceptableValueRange<int>(0, 2)));
-            ReapplyBeforeRender = Config.Bind("Advanced", "Re-apply before render", true,
-                "Put the jiggle offset back on top of whatever NodesConstraints / Shalty Utils folder " +
-                "constraints wrote in onPreCull. Without this, constrained bones lose the physics.");
-            SelfHeal = Config.Bind("Advanced", "Anchor self-heal", false,
-                "Pull a bone back when its rest pose drifts far from the one captured at load. " +
-                "Off by default: body deform bones legitimately move when sliders change (KK_Pushup " +
-                "rewrites the bust shape per outfit), and the guard then freezes them in a distorted pose.");
             SkipStudioFkBones = Config.Bind("Advanced", "Skip Studio FK bones", false,
                 "Leave bones controlled by Studio FK out of the simulation. Off by default: FK only writes " +
                 "rotations while this plugin writes positions, so they do not actually conflict - and turning " +
                 "this on disables a lot of physics in scenes saved with FK enabled.");
             BoneContact = Config.Bind("Contact", "Bone zones: contact", false,
-                "Belly, pelvis, back, butt, thighs, calves and arms on BONES are pushed by the bodies touching " +
-                "their skin - every part of the other characters and this character's own hands, forearms and " +
-                "feet (the game's colliders) - and take their push, then wobble back. Tested on the skin, not " +
-                "on the bone deep inside.");
+                "The bone zones of the belly, pelvis, back, butt, breasts, crotch, thighs, calves and arms are " +
+                "pushed by the bodies touching their skin - every part of the other characters and this " +
+                "character's own hands, forearms and feet (the game's colliders) - and take their push, then " +
+                "wobble back. Tested on the skin, not on the bone deep inside. While the mesh engine runs " +
+                "(Studio) it owns the breasts, belly, butt, thighs, calves and arms: this acts on the back and the crotch.");
             SwingIkJoints = Config.Bind("Advanced", "Swing joints held by Studio IK", true,
-                "Let the swinging joints (hips, knees, ankles, shoulders, elbows) swing while Studio IK " +
+                "Let the swinging joints (the hips and shoulders) swing while Studio IK " +
                 "poses the limb. The swing only rotates the joint on top of the solved pose and comes off " +
                 "before the next pose is read. Turn off to leave IK limbs exactly as posed (feet stay " +
                 "planted to the millimetre).");
-            SwingIkJoints.SettingChanged += (o, e) =>
+            // These change which bones are driven: the bone lists are built anew.
+            EventHandler rebuildBones = (o, e) =>
             {
                 var list = JiggleDriver.ActiveControllers;
                 for (int i = 0; i < list.Count; i++)
                     if (list[i] != null) list[i].SetupBones();
             };
+            SwingIkJoints.SettingChanged += rebuildBones;
+            SkipStudioFkBones.SettingChanged += rebuildBones;
             ForeignBackoff = Config.Bind("Advanced", "Hand over contested bones", false,
                 "Stop driving a bone entirely after another tool overwrites it 10 frames in a row. " +
                 "Off by default: constraint tools rewrite bones every frame by design.");
@@ -258,64 +251,29 @@ namespace KK_BellyThighPhysics
                 "Drives the cf_s_bnip* bones so the nipple travels with the breast tip. " +
                 "Measured from the rig: the nipple chain is a SIBLING of the breast tip deform " +
                 "bone, so without this the breast surface moves and the nipple stays behind.");
+            NippleFollow.SettingChanged += rebuildBones;
             PupilMirror = Config.Bind("Advanced", "Pupil mirror R eye", true,
                 "Flip the horizontal pupil wobble for the mirrored (right) eye material. Toggle if pupils move in opposite directions.");
-            SoftBodyTakeover = Config.Bind(PluginName, "SoftBody takes over breast, butt and thighs", true,
-                "When the mesh SoftBody physics is on for a character's " +
-                "breasts / butt / thighs, the Jelly zones Breast / Butt / Thigh of that character " +
-                "pause, so the flesh is not shaken by two engines at once. Turn off to stack both.");
 
             var rev = Config.Bind("General", "Defaults revision", 0,
-                "Internal. Bumped by the plugin when the built-in zone defaults change; " +
-                "do not edit by hand.");
+                new ConfigDescription("Internal. Bumped by the plugin when the built-in zone defaults change; " +
+                    "do not edit by hand.", null, new MeinaForge.ConfigurationManagerAttributes { Browsable = false }));
             _defaultsStale = rev.Value < DefaultsRevision;
             rev.Value = DefaultsRevision;
 
-            // Once: undo a "new characters start with bones OFF" default
-            // written by "Save as defaults".
-            var masterFix = Config.Bind("General", "Master default restored", false,
-                "Internal. Set once the 'Enable on characters by default' switch was put back on.");
-            if (!masterFix.Value)
-            {
-                EnableOnNewCharacters.Value = true;
-                masterFix.Value = true;
-            }
-
-            // Once: the global limits back to their defaults. At Axis
-            // limit 10 every bone zone sat on its ceiling every frame - the
-            // offset only flipped between two extremes, which reads as "the
-            // zone does nothing" - and the window does not offer these
-            // values. Done here, inside the plugin, because an edit of the
-            // .cfg made while the game runs is written over by BepInEx.
-            var limitsFix = Config.Bind("Advanced", "Limits reset", false,
-                "Internal. Set once Axis limit X/Y/Z and Max offset were put back to their defaults.");
-            if (!limitsFix.Value)
-            {
-                bool changed = AxisLimitX.Value != 1f || AxisLimitY.Value != 1f || AxisLimitZ.Value != 1f || MaxOffset.Value > 0.0501f;
-                if (changed)
-                {
-                    Log.LogInfo("[IsvratJelly] Global bone limits back to defaults: Axis limit "
-                        + AxisLimitX.Value + "/" + AxisLimitY.Value + "/" + AxisLimitZ.Value + " -> 1/1/1, Max offset "
-                        + MaxOffset.Value + " -> 0.05 (at higher values every bone zone sits on its ceiling and stops swinging).");
-                }
-                AxisLimitX.Value = 1f;
-                AxisLimitY.Value = 1f;
-                AxisLimitZ.Value = 1f;
-                MaxOffset.Value = Mathf.Min(MaxOffset.Value, 0.05f);
-                limitsFix.Value = true;
-            }
-
             if (_defaultsStale)
             {
-                // Plain entries whose shipped default changed. The zone table is
-                // refreshed inside BindGroup; these have to be listed by hand.
-                //
-                // This is not cosmetic. "Nipples follow the breast" shipped as
-                // false in one version; flipping the code default to true in the
-                // next changed nothing at all, because BepInEx keeps whatever is
-                // already in the .cfg and never looks at a default again. The
-                // feature looked broken when it was simply switched off on disk.
+                // Plain entries the zones depend on: back to the values in
+                // code. The zone table is refreshed inside BindGroup; these
+                // have to be listed by hand. BepInEx keeps whatever is in the
+                // .cfg and never looks at a default again, so without this a
+                // changed default would never reach an existing install.
+                EnableOnNewCharacters.Value = true;
                 NippleFollow.Value = true;
+                MaxOffset.Value = DefaultMaxOffset;
+                AxisLimitX.Value = DefaultAxisLimit;
+                AxisLimitY.Value = DefaultAxisLimit;
+                AxisLimitZ.Value = DefaultAxisLimit;
             }
 
             Groups = new[]
@@ -323,7 +281,7 @@ namespace KK_BellyThighPhysics
                 //          name      on    weight elast  damp   stiff  axis X/Y/Z
                 // Body zones (below the head): low elasticity = soft, slow,
                 // heavy wobble instead of a tight snap.
-                BindGroup("Belly",   true,  0.92f, 0.075f, 0.190f, 0f,  0.60f, 0.60f, 1.00f),
+                BindGroup("Belly",   true,  0.80f, 0.075f, 0.190f, 0f,  0.60f, 0.60f, 1.00f),
                 BindGroup("Thigh",   true,  0.72f, 0.110f, 0.280f, 0f,  1.00f, 1.00f, 0.70f),
                 BindGroup("Cheek",   true,  0.40f, 0.360f, 0.420f, 0f,  0.60f, 1.00f, 0.60f, 0.20f), // extra = inward mult
                 BindGroup("Biceps",  true,  0.47f, 0.110f, 0.340f, 0f,  1.00f, 1.00f, 1.00f),
@@ -338,9 +296,9 @@ namespace KK_BellyThighPhysics
                 BindGroup("Nose",    true,  0.25f, 0.420f, 0.460f, 0f,  0.60f, 1.00f, 0.30f),
                 BindGroup("Forearm", true,  0.36f, 0.110f, 0.360f, 0f,  1.00f, 1.00f, 1.00f),
                 BindGroup("Ears",    true,  0.12f, 0.260f, 0.280f, 0f,  1.00f, 1.00f, 0.60f),
-                // Pupil: Weight = pulse multiplier, AxisX = squash strength,
-                // AxisY = pulse mode (0 Stretch, 1 Squeeze, 2 Shrink, 3 Grow, 4 Random).
-                BindGroup("Pupil",   true,  0.20f, 0.60f, 0.45f, 0f,  0.10f, 1.00f, 1.00f),
+                // Pupil: Weight = squeeze along the eyes' way, AxisX = bulge
+                // across it, AxisY = what presses it (0 lag, 1 speed).
+                BindGroup("Pupil",   true,  1.00f, 0.60f, 0.45f, 0f,  0.50f, 0f, 1.00f),
                 // Clothes: only clothing pieces with own bones and no native DynamicBone.
                 BindGroup("Clothes", true,  0.50f, 0.160f, 0.230f, 0f,  1.00f, 1.00f, 1.00f),
                 BindGroup("Back",    true,  0.45f, 0.090f, 0.250f, 0f,  0.80f, 0.70f, 1.00f),
@@ -356,7 +314,7 @@ namespace KK_BellyThighPhysics
                 BindGroup("Shoulder",true,  0.55f, 0.140f, 0.340f, 0f,  1.00f, 1.00f, 1.00f),
                 BindGroup("Hips",    true,  0.55f, 0.140f, 0.340f, 0f,  1.00f, 1.00f, 1.00f),
                 BindGroup("Elbow",   true,  0.50f, 0.160f, 0.360f, 0f,  1.00f, 1.00f, 1.00f),
-                BindGroup("Knee",    true,  0.50f, 0.160f, 0.360f, 0f,  1.00f, 1.00f, 1.00f),
+                BindGroup("Knee",    true,  0.35f, 0.160f, 0.360f, 0f,  1.00f, 1.00f, 1.00f),
                 BindGroup("Fingers", true,  0.60f, 0.200f, 0.340f, 0f,  1.00f, 1.00f, 1.00f),
                 // Pelvis: the flesh around cf_s_waist01, split out of Belly. Heavier
                 // and slower than the belly - there is more of it and it is held by
@@ -390,46 +348,10 @@ namespace KK_BellyThighPhysics
             PatchStudioBoneCopy();
 
             // Global (EXTENDED) settings travel with the scene, so a scene opens
-            // looking the way it was saved. Per-character settings ride along in
-            // each character's own extended data.
+            // looking the way it was saved. Every character's settings are in
+            // the scene's data too; cards are never written.
             try { KKAPI.Studio.SaveLoad.StudioSaveLoadApi.RegisterExtraBehaviour<JellySceneController>(GUID); }
             catch (Exception e) { Log.LogWarning("[IsvratJelly] scene data unavailable: " + e.Message); }
-        }
-
-        /// <summary>Snapshot of the settings that are not per-character.</summary>
-        internal static float[] ExportGlobals()
-        {
-            return new[]
-            {
-                Enabled.Value ? 1f : 0f,
-                MaxOffset.Value, Gravity.Value,
-                AxisLimitX.Value, AxisLimitY.Value, AxisLimitZ.Value,
-                UseColliders.Value ? 1f : 0f, CollisionRadius.Value, ColliderSize.Value,
-                RevertMode.Value, ReapplyBeforeRender.Value ? 1f : 0f,
-                SelfHeal.Value ? 1f : 0f, ForeignBackoff.Value ? 1f : 0f,
-                SkipStudioFkBones.Value ? 1f : 0f, PupilMirror.Value ? 1f : 0f,
-            };
-        }
-
-        internal static void ImportGlobals(System.Collections.IList v)
-        {
-            if (v == null || v.Count < 15) return;
-            // v[0] is the master switch: not taken - a scene never switches
-            // the bone engine off for the user.
-            MaxOffset.Value = Convert.ToSingle(v[1]);
-            Gravity.Value = Convert.ToSingle(v[2]);
-            AxisLimitX.Value = Convert.ToSingle(v[3]);
-            AxisLimitY.Value = Convert.ToSingle(v[4]);
-            AxisLimitZ.Value = Convert.ToSingle(v[5]);
-            UseColliders.Value = Convert.ToSingle(v[6]) > 0.5f;
-            CollisionRadius.Value = Convert.ToSingle(v[7]);
-            ColliderSize.Value = Convert.ToSingle(v[8]);
-            RevertMode.Value = Mathf.Clamp((int)Convert.ToSingle(v[9]), 0, 2);
-            ReapplyBeforeRender.Value = Convert.ToSingle(v[10]) > 0.5f;
-            SelfHeal.Value = Convert.ToSingle(v[11]) > 0.5f;
-            ForeignBackoff.Value = Convert.ToSingle(v[12]) > 0.5f;
-            SkipStudioFkBones.Value = Convert.ToSingle(v[13]) > 0.5f;
-            PupilMirror.Value = Convert.ToSingle(v[14]) > 0.5f;
         }
 
         /// <summary>
@@ -468,11 +390,39 @@ namespace KK_BellyThighPhysics
                             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)));
                     _hasLateUpdateHook = true;
                 }
+
+                // An outfit change rewrites the body while it loads: off the
+                // skeleton before the game starts on it, not after (a revert
+                // after its write caves the flesh in: CoordinateChanging).
+                var coordinate = new HarmonyMethod(
+                    typeof(BellyThighPhysicsPlugin).GetMethod(nameof(BeforeCoordinateChange),
+                        System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static));
+                foreach (var m in typeof(ChaControl).GetMethods(
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic))
+                {
+                    if (m.Name != "ChangeCoordinateType" && m.Name != "ChangeCoordinateTypeAndReload") continue;
+                    try { harmony.Patch(m, coordinate); }
+                    catch (Exception e) { Log.LogWarning("[IsvratJelly] could not hook " + m.Name + ": " + e.Message); }
+                }
             }
             catch (Exception e)
             {
                 Log.LogWarning("[IsvratJelly] could not hook Studio bone copy: " + e.Message);
             }
+        }
+
+        /// <summary>Before the game changes a character's outfit (coordinate):
+        /// nothing of ours on its bones while it rewrites them.</summary>
+        private static void BeforeCoordinateChange(ChaControl __instance)
+        {
+            try
+            {
+                var c = __instance != null ? __instance.GetComponent<BellyThighPhysicsController>() : null;
+                // A character without this plugin's controller has nothing of
+                // ours on its bones: nothing to keep off, nobody else paused.
+                if (c != null) c.CoordinateChanging();
+            }
+            catch { }
         }
 
         private static void PatchIfFound(HarmonyLib.Harmony harmony, HarmonyLib.HarmonyMethod prefix,
@@ -590,39 +540,55 @@ namespace KK_BellyThighPhysics
         /// looks broken. When the stored revision is behind, every zone entry is
         /// overwritten with the value from code.
         /// </summary>
-        private const int DefaultsRevision = 4;
+        private const int DefaultsRevision = 5;
         private static bool _defaultsStale;
+
+        /// <summary>A config description, left out of the config window when
+        /// the entry is a service value (show = false).</summary>
+        private static ConfigDescription Desc(string text, AcceptableValueBase range, bool show)
+        {
+            return show ? new ConfigDescription(text, range)
+                : new ConfigDescription(text, range, new MeinaForge.ConfigurationManagerAttributes { Browsable = false });
+        }
 
         private GroupSettings BindGroup(string name, bool enabled, float weight, float elasticity, float dampening, float stiffness,
             float axisX, float axisY, float axisZ, float extra = 0f)
         {
             var axisRange = new AcceptableValueRange<float>(0f, 10f);
+            // A zone's motion is set on its page (the tissue below); the spring
+            // values are kept for 'Save as defaults' and read only where a zone
+            // uses them: the pupil (squeeze, jelly) and the cheeks (inward). The
+            // others stay out of the config window.
+            bool pupil = name == "Pupil", cheek = name == "Cheek";
+            const string service = "Kept with 'Save as defaults'; this zone's motion is set on its page.";
             var g = new GroupSettings
             {
                 Name = name,
                 Enabled = Config.Bind(name, name + " enabled (default)", enabled, "Default for new characters."),
                 Weight = Config.Bind(name, name + " weight (default)", weight,
-                    new ConfigDescription("Overall strength of the effect.", new AcceptableValueRange<float>(0f, 6f))),
+                    Desc(pupil ? "How much the pupil squeezes along its way (default for new characters)." : service,
+                        new AcceptableValueRange<float>(0f, 6f), pupil)),
                 Elasticity = Config.Bind(name, name + " elasticity (default)", elasticity,
-                    new ConfigDescription("Spring return force. Higher = snappier.", new AcceptableValueRange<float>(0f, 1f))),
+                    Desc(pupil ? "Pupil jelly: 0 eases into its shape, 1 passes it and back like jelly (default for new characters)." : service,
+                        new AcceptableValueRange<float>(0f, 1f), pupil)),
                 Dampening = Config.Bind(name, name + " dampening (default)", dampening,
-                    new ConfigDescription("How fast the wobble dies out.", new AcceptableValueRange<float>(0f, 1f))),
+                    Desc(service, new AcceptableValueRange<float>(0f, 1f), false)),
                 Stiffness = Config.Bind(name, name + " stiffness (default)", stiffness,
-                    new ConfigDescription("Resistance to displacement. 1 = no movement.", new AcceptableValueRange<float>(0f, 1f))),
+                    Desc(service, new AcceptableValueRange<float>(0f, 1f), false)),
                 Gravity = Config.Bind(name, name + " gravity (default)", 0f,
                     new ConfigDescription("Constant downward pull of this zone.", new AcceptableValueRange<float>(0f, 2f))),
                 AxisX = Config.Bind(name, name + " axis X (default)", axisX,
-                    new ConfigDescription("Sideways movement gain (character space).", axisRange)),
+                    new ConfigDescription("Sideways movement gain (character space), x Axis limit X; the product stops at 12 - at the tuned 10, values above 1.2 add nothing.", axisRange)),
                 AxisY = Config.Bind(name, name + " axis Y (default)", axisY,
-                    new ConfigDescription("Up/down movement gain (character space).", axisRange)),
+                    new ConfigDescription("Up/down movement gain (character space), x Axis limit Y; the product stops at 12 - at the tuned 10, values above 1.2 add nothing. On a swinging joint (hips, shoulders, fingers) it also widens the swing, up to 3.", axisRange)),
                 AxisZ = Config.Bind(name, name + " axis Z (default)", axisZ,
-                    new ConfigDescription("Front/back movement gain (character space).", axisRange)),
+                    new ConfigDescription("Front/back movement gain (character space), x Axis limit Z; the product stops at 12 - at the tuned 10, values above 1.2 add nothing.", axisRange)),
                 Extra = Config.Bind(name, name + " extra (default)", extra,
-                    new ConfigDescription("Group-specific extra parameter (Cheek: inward multiplier).",
-                        new AcceptableValueRange<float>(0f, 1f))),
+                    Desc(cheek ? "How far the cheeks may go inwards, against their outward swing (default for new characters)." : service,
+                        new AcceptableValueRange<float>(0f, 1f), cheek)),
                 Tissue = Config.Bind(name, name + " tissue (default)", "",
-                    "SoftBody-style settings of this zone for new characters, written by " +
-                    "'Save as defaults'. Empty = derived from the spring values above."),
+                    "This zone's settings for new characters, written by 'Save as defaults'. " +
+                    "Empty = the zone's standard."),
             };
 
             if (_defaultsStale)
@@ -642,11 +608,13 @@ namespace KK_BellyThighPhysics
 
         private void Update()
         {
+            JiggleDriver.AdvanceClock();
             // NOTE: mode 0 deliberately does NOT revert here. The simulation runs
             // in onPreCull, and Koikatsu skins the meshes before that point - so
             // the offset has to survive into the next frame to ever be drawn. It
             // is taken off at the start of the next simulation instead.
-            if (GuiHotkey.Value.IsDown())
+            // In Studio the window waits while a text field has the keyboard.
+            if (GuiHotkey.Value.IsDown() && (ClassicWindow || !MeinaForge.ForgeHost.TypingInField()))
                 ToggleWindow();
         }
 
@@ -706,9 +674,9 @@ namespace KK_BellyThighPhysics
         internal static void SaveAsDefaults(BellyThighPhysicsController c)
         {
             c.EnsureTissue();
-            // The character's on/off is not a zone setting: copying it here is
-            // how "new characters start with bone physics OFF" got set by
-            // accident, and every new card then loaded with its bones dead.
+            // The character's on/off is not a zone setting: copied here, "new
+            // characters start with bone physics OFF" would be set by accident
+            // and every new card would load with its bones dead.
             for (int i = 0; i < Groups.Length; i++)
             {
                 Groups[i].Enabled.Value = c.GroupOn[i];
@@ -795,10 +763,10 @@ namespace KK_BellyThighPhysics
                         var gv = line.Substring(6).Split(',');
                         try
                         {
-                            float m = Mathf.Clamp(float.Parse(gv[0], CultureInfo.InvariantCulture), 0f, 5f);
+                            float m = Mathf.Clamp(float.Parse(gv[0], CultureInfo.InvariantCulture), 0f, BellyThighPhysicsController.GainTop);
                             var zg = new float[c.ZoneGain.Length];
                             for (int g = 0; g < zg.Length; g++)
-                                zg[g] = g + 1 < gv.Length ? Mathf.Clamp(float.Parse(gv[g + 1], CultureInfo.InvariantCulture), 0f, 5f) : 1f;
+                                zg[g] = g + 1 < gv.Length ? Mathf.Clamp(float.Parse(gv[g + 1], CultureInfo.InvariantCulture), 0f, BellyThighPhysicsController.GainTop) : 1f;
                             c.MasterGain = m;
                             Array.Copy(zg, c.ZoneGain, zg.Length);
                         }
@@ -1136,9 +1104,9 @@ namespace KK_BellyThighPhysics
 
             GUILayout.Space(8);
             GUILayout.Label("— Global limits (apply on top of every zone) —");
-            MaxOffset.Value = Slider("Max offset", MaxOffset.Value, 0.005f, 0.4f, "0.000", Def(MaxOffset));
+            MaxOffset.Value = Slider("Max offset", MaxOffset.Value, 0.005f, 0.2f, "0.000", Def(MaxOffset));
             Gravity.Value = Slider("Gravity", Gravity.Value, 0f, 2f, "0.00", Def(Gravity));
-            GUILayout.Label("Multiplies every zone's own X/Y/Z gain (1.00 = neutral):");
+            GUILayout.Label("Multiplies every zone's own X/Y/Z gain (the zones are tuned at 10; lower = less motion):");
             AxisLimitX.Value = Slider("All zones X", AxisLimitX.Value, 0f, 10f, "0.00", Def(AxisLimitX));
             AxisLimitY.Value = Slider("All zones Y", AxisLimitY.Value, 0f, 10f, "0.00", Def(AxisLimitY));
             AxisLimitZ.Value = Slider("All zones Z", AxisLimitZ.Value, 0f, 10f, "0.00", Def(AxisLimitZ));
@@ -1161,8 +1129,6 @@ namespace KK_BellyThighPhysics
             // so such a switch would control nothing.
             ForeignBackoff.Value = GUILayout.Toggle(ForeignBackoff.Value,
                 " Hand over bones other tools keep rewriting");
-            SelfHeal.Value = GUILayout.Toggle(SelfHeal.Value,
-                " Anchor self-heal (can fight Pushup / slider changes)");
             if (MeinaForge.MfLog.Entry != null)
                 MeinaForge.MfLog.Entry.Value = GUILayout.Toggle(MeinaForge.MfLog.Entry.Value,
                     " Debug mode (log) - off: nothing is written to the log, reports included");
@@ -1211,11 +1177,7 @@ namespace KK_BellyThighPhysics
                 SelectedChar.DumpRegionRigNow();
             }
             if (GUILayout.Button("Reset to defaults") && SelectedChar != null)
-            {
-                bool wasOn = SelectedChar.SimEnabled;
-                SelectedChar.ApplyDefaults();
-                SelectedChar.SimEnabled = wasOn;
-            }
+                SelectedChar.BackToDefault();
             GUILayout.EndHorizontal();
 
             GUILayout.Space(8);
@@ -1395,25 +1357,25 @@ namespace KK_BellyThighPhysics
             GUILayout.EndHorizontal();
             GUILayout.Label("Size only. Pupil MOVEMENT lives on the Eyes zone.");
             GUILayout.Space(6);
-            c.GroupAmp[gi] = Slider("Pulse", c.GroupAmp[gi], 0f, 3f, "0.00", Def(g.Weight));
-            c.GroupAxisX[gi] = Slider("Squash Y<->X", c.GroupAxisX[gi], 0f, 2f, "0.00", Def(g.AxisX));
-            c.GroupStiff[gi] = Slider("Smoothness", c.GroupStiff[gi], 0f, 1f, "0.00", Def(g.Elasticity));
+            c.GroupAmp[gi] = Slider("Squeeze", c.GroupAmp[gi], 0f, 3f, "0.00", Def(g.Weight));
+            c.GroupAxisX[gi] = Slider("Bulge", c.GroupAxisX[gi], 0f, 2f, "0.00", Def(g.AxisX));
+            c.GroupStiff[gi] = Slider("Jelly", c.GroupStiff[gi], 0f, 1f, "0.00", Def(g.Elasticity));
 
             GUILayout.Space(4);
-            GUILayout.Label("Pulse mode:");
-            int mode = Mathf.Clamp(Mathf.RoundToInt(c.GroupAxisY[gi]), 0, 4);
-            mode = GUILayout.SelectionGrid(mode, PupilModeNames, 5);
-            c.GroupAxisY[gi] = mode;
+            GUILayout.Label("Squeeze by:");
+            int by = (Mathf.RoundToInt(c.GroupAxisY[gi]) == 1) ? 1 : 0;
+            by = GUILayout.SelectionGrid(by, PupilSqueezeByNames, 2);
+            c.GroupAxisY[gi] = by;
 
             PupilMirror.Value = GUILayout.Toggle(PupilMirror.Value, " Mirror R eye (toggle if pupils move in opposite directions)");
 
             GUILayout.Space(6);
-            GUILayout.Label("Stretch: expands toward motion. Squeeze: contracts on motion.\n" +
-                            "Shrink/Grow: always contracts/expands with intensity.\n" +
-                            "Random: noise twitching scaled by motion.\n" +
-                            "Squash: vertical motion compresses Y and widens X (and back).\n" +
-                            "Smoothness: eases the size animation - slow ramp-up,\n" +
-                            "slow settle (0 = instant/linear).");
+            GUILayout.Label("Squeeze: the pupil is pressed flat - by Lag, along the way it stands\n" +
+                            "off its middle (round again as it passes the middle); by Speed,\n" +
+                            "along the way the eyes go (round again as they slow before a turn).\n" +
+                            "Bulge: how much it widens across the way meanwhile.\n" +
+                            "Jelly: the size change follows through a spring - pressed past\n" +
+                            "the mark, back past round (0 = at the mark at once, 1 = a long wobble).");
 
             DrawCommonGroupButtons(c);
         }

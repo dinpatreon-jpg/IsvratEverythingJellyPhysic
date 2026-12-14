@@ -59,6 +59,15 @@ internal sealed class SbSurfaceSet
 
 		internal int qNow;
 
+		/// <summary>The triangle LineNeed's last need on this query came
+		/// from (-1 = none).</summary>
+		internal int NeedTri = -1;
+
+		/// <summary>The pass part of that face's gates (Gates' pass, without
+		/// the thin body's chord): 1 = fully taken, below 1 = the body is past
+		/// where the skin lets it through (Contact > Passes through at).</summary>
+		internal float NeedGate = 1f;
+
 		internal void EnsureStamp(int tc)
 		{
 			if (stamp.Length < tc)
@@ -91,6 +100,12 @@ internal sealed class SbSurfaceSet
 
 	internal float[] VHand = new float[0];
 
+	/// <summary>How far each vertex was moved out along its normal by
+	/// Contact > Starts at (StartOf; in, below zero): a body's depth in the
+	/// flesh, the one Passes through at is measured on, is the depth under
+	/// the moved surface less this (StartAt).</summary>
+	internal float[] VStart = new float[0];
+
 	internal static float ArmCentreMm = 20f;
 
 	internal static float ArmCentreFadeMm = 10f;
@@ -105,6 +120,14 @@ internal sealed class SbSurfaceSet
 	internal SbV3 Hi;
 
 	internal SbContactParams Cp = SbContactParams.Standard;
+
+	/// <summary>A breast's set: Contact > Passes through at moves the
+	/// depths its hands and arms pass through at (SbMain.BreastPass).</summary>
+	internal bool Breast;
+
+	private float HandPassNow => Breast ? SbMain.BreastPass(Cp.HandPass) : Cp.HandPass;
+
+	private float ArmPassNow => Breast ? SbMain.BreastPass(Cp.ArmPass) : Cp.ArmPass;
 
 	internal readonly PassDepths Pass = new PassDepths(0.028f, 0.045f);
 
@@ -135,6 +158,23 @@ internal sealed class SbSurfaceSet
 	private int bodyCount;
 
 	private float[][] bodyLead = new float[4][];
+
+	/// <summary>Per body: its vertices' displacement as drawn this frame and
+	/// last frame (SbContactSurfaceRig.Frame.D / Dp), or null.</summary>
+	private float[][] bodyD = new float[4][];
+
+	private float[][] bodyDp = new float[4][];
+
+	/// <summary>Per body: its shares by part (SbSurfaceSnapshot). A part
+	/// that gives way by a share (another character's soft breast, 0.5) is
+	/// seen undented: both breasts go halfway out of each other's whole
+	/// shape and meet at their surfaces, where seen dented each followed
+	/// the other's dent frame by frame.</summary>
+	private float[][] bodyShare = new float[4][];
+
+	/// <summary>Contact > Starts at in the set's units: every skinned vertex
+	/// is moved that far along its normal (StartOf caps it on thin parts).</summary>
+	private float start;
 
 	private int[] map = new int[0];
 
@@ -188,19 +228,6 @@ internal sealed class SbSurfaceSet
 
 	private int nUsed;
 
-	private int stampNow;
-    private readonly float[] ct = new float[48];
-
-	private readonly float[] cf = new float[48];
-
-	private readonly float[] cu = new float[48];
-
-	private readonly float[] cv = new float[48];
-
-	private readonly int[] ctri = new int[48];
-
-	private readonly bool[] cLate = new bool[48];
-
 	private float[] sbBox = new float[6];
 
 	private float[] sbAcc = new float[6];
@@ -232,8 +259,6 @@ internal sealed class SbSurfaceSet
 	internal float PrepHitMs;
 
 	internal float BuildMs;
-
-	private bool nearBuilt;
 
 	internal int[] TriTag = new int[0];
 
@@ -274,6 +299,9 @@ internal sealed class SbSurfaceSet
 			bodyM[i] = null;
 			bodyMp[i] = null;
 			bodyML[i] = null;
+			bodyD[i] = null;
+			bodyDp[i] = null;
+			bodyShare[i] = null;
 		}
 		bodyCount = 0;
 	}
@@ -290,6 +318,9 @@ internal sealed class SbSurfaceSet
 			bodyM[i] = null;
 			bodyMp[i] = null;
 			bodyML[i] = null;
+			bodyD[i] = null;
+			bodyDp[i] = null;
+			bodyShare[i] = null;
 		}
 		if (bodySlots >= 0 && bodySlots < bodyCount)
 		{
@@ -297,7 +328,7 @@ internal sealed class SbSurfaceSet
 		}
 	}
 
-	private int AddVertex(SbV3 p, int body, int vert, float hand = 0f)
+	private int AddVertex(SbV3 p, int body, int vert, float hand = 0f, float shift = 0f)
 	{
 		if (V.Length <= VertexCount)
 		{
@@ -309,13 +340,27 @@ internal sealed class SbSurfaceSet
 			Array.Resize(ref vel, newSize);
 			Array.Resize(ref nrm, newSize);
 			Array.Resize(ref VHand, newSize);
+			Array.Resize(ref VStart, newSize);
 		}
 		V[VertexCount] = p;
 		srcBody[VertexCount] = body;
 		srcVert[VertexCount] = vert;
 		hitStamp[VertexCount] = 0;
 		VHand[VertexCount] = hand;
+		VStart[VertexCount] = shift;
 		return VertexCount++;
+	}
+
+	/// <summary>Contact > Starts at on triangle tri (its corners' mean,
+	/// VStart): the depth under the surface less this is the body's own
+	/// depth in the flesh.</summary>
+	internal float StartAt(int tri)
+	{
+		if (tri < 0 || tri >= TriangleCount)
+		{
+			return 0f;
+		}
+		return (VStart[T[3 * tri]] + VStart[T[3 * tri + 1]] + VStart[T[3 * tri + 2]]) * (1f / 3f);
 	}
 
 	private void AddTriangle(int a, int b, int c, float share, float pass, bool hand = false, bool blend = false, float passH = 0f, bool nearH = false)
@@ -493,7 +538,7 @@ internal sealed class SbSurfaceSet
 		return false;
 	}
 
-	internal void Fill(SbSurfaceBody body, float[] M, float[] Mp, float invDt, SbV3 lo, SbV3 hi, float[] share, float slack, float[] lead = null, SbV3[] handBox = null, SbV3[] keep = null)
+	internal void Fill(SbSurfaceBody body, float[] M, float[] Mp, float invDt, SbV3 lo, SbV3 hi, float[] share, float slack, float[] lead = null, SbV3[] handBox = null, SbV3[] keep = null, float[] D = null, float[] Dp = null)
 	{
 		if (body == null || body.Count == 0 || M == null)
 		{
@@ -506,6 +551,9 @@ internal sealed class SbSurfaceSet
 			Array.Resize(ref bodyMp, bodyCount * 2);
 			Array.Resize(ref bodyML, bodyCount * 2);
 			Array.Resize(ref bodyInv, bodyCount * 2);
+			Array.Resize(ref bodyD, bodyCount * 2);
+			Array.Resize(ref bodyDp, bodyCount * 2);
+			Array.Resize(ref bodyShare, bodyCount * 2);
 		}
 		if (bodyLead.Length < bodies.Length)
 		{
@@ -516,6 +564,10 @@ internal sealed class SbSurfaceSet
 		bodyM[num] = M;
 		bodyMp[num] = Mp;
 		bodyInv[num] = invDt;
+		bodyD[num] = ((D != null && D.Length >= 3 * body.Count) ? D : null);
+		bodyDp[num] = ((bodyD[num] != null && Dp != null && Dp.Length >= 3 * body.Count) ? Dp : null);
+		bodyShare[num] = share;
+		start = SbMain.ContactStartM * SbUnits.U;
 		if (lead != null && lead[12] > 0f && Mp != null && Mp.Length == M.Length)
 		{
 			float[] array = bodyLead[num];
@@ -631,18 +683,41 @@ internal sealed class SbSurfaceSet
 					sbV5 = handBox[0];
 					sbV6 = handBox[1];
 				}
-				if (map[num24] < 0)
+				// Every triangle is tested from its first vertex (the triangle
+				// within reach of it): near the box and the receiver's skin, or
+				// left out. A vertex a kept triangle already skinned is tested
+				// where it is drawn; let through on the box alone, every
+				// triangle sharing a kept vertex would keep its own and the set
+				// would spread over all of the body inside the zone's box (tens
+				// of thousands of triangles a frame for every zone).
+				float num32 = ((num21 == 1f) ? body.TriReach[num23] : (body.TriReach[num23] * num21)) + slack;
+				float num33;
+				float num34;
+				float num35;
+				int seen = map[num24];
+				if (seen < 0)
 				{
 					SbV3 sbV7 = body.Bind[num24];
-					int num31 = 12 * body.Main[num24];
-					float num32 = ((num21 == 1f) ? body.TriReach[num23] : (body.TriReach[num23] * num21)) + slack;
-					float num33 = M[num31] * sbV7.x + M[num31 + 1] * sbV7.y + M[num31 + 2] * sbV7.z + M[num31 + 3];
-					float num34 = M[num31 + 4] * sbV7.x + M[num31 + 5] * sbV7.y + M[num31 + 6] * sbV7.z + M[num31 + 7];
-					float num35 = M[num31 + 8] * sbV7.x + M[num31 + 9] * sbV7.y + M[num31 + 10] * sbV7.z + M[num31 + 11];
-					if (num33 + num32 < sbV5.x || num33 - num32 > sbV6.x || num34 + num32 < sbV5.y || num34 - num32 > sbV6.y || num35 + num32 < sbV5.z || num35 - num32 > sbV6.z || !ReceiverNear(num33, num34, num35, num32, flag))
+					float[] d7 = bodyD[num];
+					if (d7 != null && Dented(share, body.Part[num24]))
 					{
-						continue;
+						sbV7 = new SbV3(sbV7.x + d7[3 * num24], sbV7.y + d7[3 * num24 + 1], sbV7.z + d7[3 * num24 + 2]);
 					}
+					int num31 = 12 * body.Main[num24];
+					num33 = M[num31] * sbV7.x + M[num31 + 1] * sbV7.y + M[num31 + 2] * sbV7.z + M[num31 + 3];
+					num34 = M[num31 + 4] * sbV7.x + M[num31 + 5] * sbV7.y + M[num31 + 6] * sbV7.z + M[num31 + 7];
+					num35 = M[num31 + 8] * sbV7.x + M[num31 + 9] * sbV7.y + M[num31 + 10] * sbV7.z + M[num31 + 11];
+				}
+				else
+				{
+					SbV3 sv = V[seen];
+					num33 = sv.x;
+					num34 = sv.y;
+					num35 = sv.z;
+				}
+				if (num33 + num32 < sbV5.x || num33 - num32 > sbV6.x || num34 + num32 < sbV5.y || num34 - num32 > sbV6.y || num35 + num32 < sbV5.z || num35 - num32 > sbV6.z || !ReceiverNear(num33, num34, num35, num32, flag))
+				{
+					continue;
 				}
 				int num36 = Skin(body, num24, M, num);
 				int num37 = Skin(body, num25, M, num);
@@ -675,7 +750,7 @@ internal sealed class SbSurfaceSet
 						nearH = nearBoneH[n] && Math.Max(sbV8.x, Math.Max(sbV9.x, sbV10.x)) >= sbV13.x && Math.Min(sbV8.x, Math.Min(sbV9.x, sbV10.x)) <= sbV14.x && Math.Max(sbV8.y, Math.Max(sbV9.y, sbV10.y)) >= sbV13.y && Math.Min(sbV8.y, Math.Min(sbV9.y, sbV10.y)) <= sbV14.y && Math.Max(sbV8.z, Math.Max(sbV9.z, sbV10.z)) >= sbV13.z && Math.Min(sbV8.z, Math.Min(sbV9.z, sbV10.z)) <= sbV14.z && ReceiverNear(sbV8.x, sbV8.y, sbV8.z, r, hand: true);
 					}
 				}
-				AddTriangle(num36, num37, num38, num27, flag ? Cp.HandPass : Cp.ArmPass, flag, flag2, Cp.HandPass, nearH);
+				AddTriangle(num36, num37, num38, num27, flag ? HandPassNow : ArmPassNow, flag, flag2, HandPassNow, nearH);
 			}
 		}
 	}
@@ -816,7 +891,7 @@ internal sealed class SbSurfaceSet
 					SbV3 sbV3 = V[num13];
 					if (!(Math.Max(sbV.x, Math.Max(sbV2.x, sbV3.x)) < kl.x) && !(Math.Min(sbV.x, Math.Min(sbV2.x, sbV3.x)) > kh.x) && !(Math.Max(sbV.y, Math.Max(sbV2.y, sbV3.y)) < kl.y) && !(Math.Min(sbV.y, Math.Min(sbV2.y, sbV3.y)) > kh.y) && !(Math.Max(sbV.z, Math.Max(sbV2.z, sbV3.z)) < kl.z) && !(Math.Min(sbV.z, Math.Min(sbV2.z, sbV3.z)) > kh.z))
 					{
-						AddTriangle(num11, num12, num13, num7, flag7 ? Cp.HandPass : Cp.ArmPass, flag7, flag8, Cp.HandPass, flag8);
+						AddTriangle(num11, num12, num13, num7, flag7 ? HandPassNow : ArmPassNow, flag7, flag8, HandPassNow, flag8);
 					}
 				}
 			}
@@ -844,6 +919,28 @@ internal sealed class SbSurfaceSet
 		}
 	}
 
+	/// <summary>A part seen as drawn (dented): one that gives way by no
+	/// share - every part but another character's soft breast.</summary>
+	private static bool Dented(float[] share, byte part)
+	{
+		return share == null || part >= share.Length || share[part] >= 1f;
+	}
+
+	/// <summary>Contact > Starts at for a part of a body: a thin part is
+	/// never moved in by more than it has - a hand 4 mm at most, an arm, a
+	/// calf, a foot or the head 8; out (before the body) in full.</summary>
+	private float StartOf(byte part)
+	{
+		float s = start;
+		if (s >= 0f)
+		{
+			return s;
+		}
+		SbContactPart p = (SbContactPart)part;
+		float cap = ((p == SbContactPart.Hand) ? 0.004f : ((p == SbContactPart.Arm || p == SbContactPart.Calf || p == SbContactPart.Foot || p == SbContactPart.Head) ? 0.008f : 1f));
+		return Math.Max(s, (0f - cap) * SbUnits.U);
+	}
+
 	private int Skin(SbSurfaceBody body, int j, float[] M, int bi)
 	{
 		if (map[j] >= 0)
@@ -851,9 +948,20 @@ internal sealed class SbSurfaceSet
 			return map[j];
 		}
 		SbV3 sbV = body.Bind[j];
+		// The body as drawn: the plugin's own displacement of the vertex.
+		float[] d = bodyD[bi];
+		if (d != null && Dented(bodyShare[bi], body.Part[j]))
+		{
+			sbV = new SbV3(sbV.x + d[3 * j], sbV.y + d[3 * j + 1], sbV.z + d[3 * j + 2]);
+		}
 		float num = 0f;
 		float num2 = 0f;
 		float num3 = 0f;
+		float sh = StartOf(body.Part[j]);
+		SbV3 bn = (sh != 0f) ? body.BindN[j] : default(SbV3);
+		float nx = 0f;
+		float ny = 0f;
+		float nz = 0f;
 		for (int i = 0; i < 4; i++)
 		{
 			float num4 = body.Bw[4 * j + i];
@@ -864,10 +972,30 @@ internal sealed class SbSurfaceSet
 				num += num4 * (M[num6] * sbV.x + M[num6 + 1] * sbV.y + M[num6 + 2] * sbV.z + M[num6 + 3]);
 				num2 += num4 * (M[num6 + 4] * sbV.x + M[num6 + 5] * sbV.y + M[num6 + 6] * sbV.z + M[num6 + 7]);
 				num3 += num4 * (M[num6 + 8] * sbV.x + M[num6 + 9] * sbV.y + M[num6 + 10] * sbV.z + M[num6 + 11]);
+				if (sh != 0f)
+				{
+					nx += num4 * (M[num6] * bn.x + M[num6 + 1] * bn.y + M[num6 + 2] * bn.z);
+					ny += num4 * (M[num6 + 4] * bn.x + M[num6 + 5] * bn.y + M[num6 + 6] * bn.z);
+					nz += num4 * (M[num6 + 8] * bn.x + M[num6 + 9] * bn.y + M[num6 + 10] * bn.z);
+				}
+			}
+		}
+		// Contact > Starts at: the surface itself moved along its normal - out,
+		// the flesh gives way before the body arrives; in, the body sinks in
+		// that far first. One place for every surface contact, the breasts'
+		// included (the capsules get it in SbChara.AddSources).
+		if (sh != 0f)
+		{
+			float nl = (float)Math.Sqrt(nx * nx + ny * ny + nz * nz);
+			if (nl > 1E-12f)
+			{
+				num += nx / nl * sh;
+				num2 += ny / nl * sh;
+				num3 += nz / nl * sh;
 			}
 		}
 		float[] hand = body.Hand;
-		int num7 = AddVertex(new SbV3(num, num2, num3), bi, j, (hand != null && j < hand.Length) ? hand[j] : ((float)((body.Part[j] == 0) ? 1 : 0)));
+		int num7 = AddVertex(new SbV3(num, num2, num3), bi, j, (hand != null && j < hand.Length) ? hand[j] : ((float)((body.Part[j] == 0) ? 1 : 0)), sh);
 		map[j] = num7;
 		return num7;
 	}
@@ -941,6 +1069,14 @@ internal sealed class SbSurfaceSet
 		float[] array3 = bodyML[num];
 		float num3 = bodyInv[num];
 		SbV3 sbV = sbSurfaceBody.Bind[num2];
+		SbV3 sbVp = sbV;
+		float[] dd = bodyD[num];
+		if (dd != null && Dented(bodyShare[num], sbSurfaceBody.Part[num2]))
+		{
+			sbV = new SbV3(sbV.x + dd[3 * num2], sbV.y + dd[3 * num2 + 1], sbV.z + dd[3 * num2 + 2]);
+			float[] ddp = bodyDp[num];
+			sbVp = ((ddp != null) ? new SbV3(sbVp.x + ddp[3 * num2], sbVp.y + ddp[3 * num2 + 1], sbVp.z + ddp[3 * num2 + 2]) : sbV);
+		}
 		SbV3 sbV2 = sbSurfaceBody.BindN[num2];
 		float num4 = 0f;
 		float num5 = 0f;
@@ -963,9 +1099,9 @@ internal sealed class SbSurfaceSet
 				num9 += num13 * (array3[num15 + 8] * sbV2.x + array3[num15 + 9] * sbV2.y + array3[num15 + 10] * sbV2.z);
 				if (array2 != null)
 				{
-					num4 += num13 * (array2[num15] * sbV.x + array2[num15 + 1] * sbV.y + array2[num15 + 2] * sbV.z + array2[num15 + 3]);
-					num5 += num13 * (array2[num15 + 4] * sbV.x + array2[num15 + 5] * sbV.y + array2[num15 + 6] * sbV.z + array2[num15 + 7]);
-					num6 += num13 * (array2[num15 + 8] * sbV.x + array2[num15 + 9] * sbV.y + array2[num15 + 10] * sbV.z + array2[num15 + 11]);
+					num4 += num13 * (array2[num15] * sbVp.x + array2[num15 + 1] * sbVp.y + array2[num15 + 2] * sbVp.z + array2[num15 + 3]);
+					num5 += num13 * (array2[num15 + 4] * sbVp.x + array2[num15 + 5] * sbVp.y + array2[num15 + 6] * sbVp.z + array2[num15 + 7]);
+					num6 += num13 * (array2[num15 + 8] * sbVp.x + array2[num15 + 9] * sbVp.y + array2[num15 + 10] * sbVp.z + array2[num15 + 11]);
 					num10 += num13 * (array[num15] * sbV.x + array[num15 + 1] * sbV.y + array[num15 + 2] * sbV.z + array[num15 + 3]);
 					num11 += num13 * (array[num15 + 4] * sbV.x + array[num15 + 5] * sbV.y + array[num15 + 6] * sbV.z + array[num15 + 7]);
 					num12 += num13 * (array[num15 + 8] * sbV.x + array[num15 + 9] * sbV.y + array[num15 + 10] * sbV.z + array[num15 + 11]);
@@ -1195,10 +1331,8 @@ internal sealed class SbSurfaceSet
 		if (stamp.Length < TriangleCount)
 		{
 			stamp = new int[TriangleCount + TriangleCount / 2 + 16];
-			stampNow = 0;
 		}
 		long timestamp3 = Stopwatch.GetTimestamp();
-		nearBuilt = near;
 		if (!near)
 		{
 			BuildMs = (float)((double)(Stopwatch.GetTimestamp() - timestamp) * 1000.0 / (double)Stopwatch.Frequency);
@@ -1321,68 +1455,6 @@ internal sealed class SbSurfaceSet
 		return new SbV3(Math.Max(a.x, b.x), Math.Max(a.y, b.y), Math.Max(a.z, b.z));
 	}
 
-	internal bool Near(SbV3 c, float r)
-	{
-		if (TriangleCount == 0 || gx == 0)
-		{
-			return false;
-		}
-		if (!nearBuilt)
-		{
-			return true;
-		}
-		SbV3 sbV = c - g0;
-		float num = 2f * invCell;
-		int num2 = (int)Math.Floor((sbV.x - r) * num);
-		int num3 = (int)Math.Floor((sbV.x + r) * num);
-		int num4 = (int)Math.Floor((sbV.y - r) * num);
-		int num5 = (int)Math.Floor((sbV.y + r) * num);
-		int num6 = (int)Math.Floor((sbV.z - r) * num);
-		int num7 = (int)Math.Floor((sbV.z + r) * num);
-		if (num3 < 0 || num5 < 0 || num7 < 0 || num2 >= ox2 || num4 >= oy2 || num6 >= oz2)
-		{
-			return false;
-		}
-		if (num2 < 0)
-		{
-			num2 = 0;
-		}
-		if (num4 < 0)
-		{
-			num4 = 0;
-		}
-		if (num6 < 0)
-		{
-			num6 = 0;
-		}
-		if (num3 >= ox2)
-		{
-			num3 = ox2 - 1;
-		}
-		if (num5 >= oy2)
-		{
-			num5 = oy2 - 1;
-		}
-		if (num7 >= oz2)
-		{
-			num7 = oz2 - 1;
-		}
-		for (int i = num6; i <= num7; i++)
-		{
-			for (int j = num4; j <= num5; j++)
-			{
-				for (int k = num2; k <= num3; k++)
-				{
-					if (occ[(i * oy2 + j) * ox2 + k] != 0)
-					{
-						return true;
-					}
-				}
-			}
-		}
-		return false;
-	}
-
 	internal bool NearCells(SbV3 c, float r)
 	{
 		if (TriangleCount == 0 || gx == 0)
@@ -1441,208 +1513,25 @@ internal sealed class SbSurfaceSet
 		return false;
 	}
 
-	internal bool Ray(SbV3 p, SbV3 n, float dmax, float units, float ahead, out float depth, out float fade, out SbV3 entry, out SbV3 normal, out SbV3 velocity, out float share)
-	{
-		depth = 0f;
-		fade = 1f;
-		entry = (normal = (velocity = default(SbV3)));
-		share = 1f;
-		if (TriangleCount == 0 || gx == 0)
-		{
-			return false;
-		}
-		if (++stampNow == int.MaxValue)
-		{
-			Array.Clear(stamp, 0, stamp.Length);
-			stampNow = 1;
-		}
-		int m = 0;
-		float num = Math.Min(dmax, WalkM(units));
-		Walk(p, n, 0f - num, ahead, ref m);
-		bool flag = false;
-		bool flag2 = false;
-		for (int i = 0; i < m; i++)
-		{
-			if (cf[i] >= 0f || ct[i] >= ahead)
-			{
-				continue;
-			}
-			flag = true;
-			bool flag3 = false;
-			for (int j = 0; j < m; j++)
-			{
-				if (cf[j] > 0f && ct[j] > ct[i])
-				{
-					flag3 = true;
-					break;
-				}
-			}
-			if (!flag3)
-			{
-				flag2 = true;
-			}
-		}
-		if (!flag)
-		{
-			return false;
-		}
-		bool num2 = OpenArm(m, ct, cf, ctri, ahead);
-		if (flag2)
-		{
-			Walk(p, n, ahead, dmax, ref m);
-		}
-		int num3 = m;
-		float num4 = dmax;
-		if (num2)
-		{
-			num4 = Math.Max(Math.Max(ahead, dmax), ArmMaxEntryMm * 0.001f * units);
-			if (++stampNow == int.MaxValue)
-			{
-				Array.Clear(stamp, 0, stamp.Length);
-				stampNow = 1;
-			}
-			Walk(p, n, ahead, num4, ref m);
-		}
-		if (m == 0)
-		{
-			return false;
-		}
-		for (int k = 0; k < m; k++)
-		{
-			cLate[k] = k >= num3;
-		}
-		for (int l = 1; l < m; l++)
-		{
-			float num5 = ct[l];
-			float num6 = cf[l];
-			float num7 = cu[l];
-			float num8 = cv[l];
-			int num9 = ctri[l];
-			bool flag4 = cLate[l];
-			int num10 = l - 1;
-			while (num10 >= 0 && ct[num10] > num5)
-			{
-				ct[num10 + 1] = ct[num10];
-				cf[num10 + 1] = cf[num10];
-				cu[num10 + 1] = cu[num10];
-				cv[num10 + 1] = cv[num10];
-				ctri[num10 + 1] = ctri[num10];
-				cLate[num10 + 1] = cLate[num10];
-				num10--;
-			}
-			ct[num10 + 1] = num5;
-			cf[num10 + 1] = num6;
-			cu[num10 + 1] = num7;
-			cv[num10 + 1] = num8;
-			ctri[num10 + 1] = num9;
-			cLate[num10 + 1] = flag4;
-		}
-		PassDepths pass = Pass;
-		float from = pass.From;
-		float to = pass.To;
-		float num11 = float.MinValue;
-		float num12 = 1f;
-		int num13 = -1;
-		float num14 = from * units;
-		float num15 = to * units;
-		for (int num16 = 0; num16 < m; num16++)
-		{
-			if (cf[num16] >= 0f || ct[num16] >= ahead)
-			{
-				continue;
-			}
-			float num17 = TPass[ctri[num16]];
-			bool flag5 = !THand[ctri[num16]];
-			float num18 = (flag5 ? num4 : dmax);
-			for (int num19 = num16 + 1; num19 < m; num19++)
-			{
-				if (cf[num19] > 0f && (flag5 || !cLate[num19]))
-				{
-					num18 = ct[num19];
-					break;
-				}
-			}
-			float num26;
-			if (TBlend[ctri[num16]])
-			{
-				float num20 = HitHand(ctri[num16], cu[num16], cv[num16]);
-				float num21 = TPassH[ctri[num16]];
-				float num22 = dmax;
-				for (int num23 = num16 + 1; num23 < m; num23++)
-				{
-					if (cf[num23] > 0f && !cLate[num23])
-					{
-						num22 = ct[num23];
-						break;
-					}
-				}
-				float fade2;
-				float num24 = ((num20 < 1f && GateArm(0f - ct[num16], 0f - num18, num17, units, out fade2)) ? fade2 : 0f);
-				float num25 = ((num20 > 0f && TNearH[ctri[num16]] && 0f - ct[num16] <= EntryM * units * num21) ? MidFade(-0.5f * (ct[num16] + num22), num14, num15, num21) : 0f);
-				num26 = (1f - num20) * num24 + num20 * num25;
-				if (!(num26 > 0f))
-				{
-					continue;
-				}
-			}
-			else
-			{
-				float fade3 = 1f;
-				if (flag5)
-				{
-					if (!Gate(ctri[num16], 0f - ct[num16], 0f - num18, num17, units, out fade3))
-					{
-						continue;
-					}
-				}
-				else if (0f - ct[num16] > EntryM * units * num17)
-				{
-					continue;
-				}
-				num26 = 1f;
-				if (!flag5)
-				{
-					num26 = (-0.5f * (ct[num16] + num18) - num14 * num17) / ((num15 - num14) * num17);
-					num26 = ((num26 <= 0f) ? 1f : ((num26 >= 1f) ? 0f : (1f - num26 * num26 * (3f - 2f * num26))));
-				}
-				num26 *= fade3;
-			}
-			float num27 = ((ct[num16] < 0f) ? ((0f - ct[num16]) * num26) : (0f - ct[num16]));
-			if (num27 > num11 && (ct[num16] >= 0f || num26 > 0f))
-			{
-				num11 = num27;
-				num12 = num26;
-				num13 = num16;
-			}
-		}
-		if (num13 < 0)
-		{
-			return false;
-		}
-		int num28 = ctri[num13];
-		int num29 = T[3 * num28];
-		int num30 = T[3 * num28 + 1];
-		int num31 = T[3 * num28 + 2];
-		float num32 = cu[num13];
-		float num33 = cv[num13];
-		float num34 = 1f - num32 - num33;
-		depth = 0f - ct[num13];
-		fade = num12;
-		entry = p + n * ct[num13];
-		Hit(num29);
-		Hit(num30);
-		Hit(num31);
-		SbV3 sbV = nrm[num29] * num34 + nrm[num30] * num32 + nrm[num31] * num33;
-		float num35 = (float)Math.Sqrt(sbV.Sqr);
-		normal = ((num35 > 1E-09f) ? (sbV / num35) : (n * -1f));
-		velocity = vel[num29] * num34 + vel[num30] * num32 + vel[num31] * num33;
-		share = TShare[num28];
-		return true;
-	}
-
 	internal bool Closest(SbV3 p, float r, int hint, out float gap, out SbV3 point, out SbV3 normal, out int tri, Query qr = null)
 	{
+		return ClosestIn(p, r, hint, default(SbV3), out gap, out point, out normal, out tri, qr);
+	}
+
+	/// <summary>The nearest surface point that faces skin whose outward
+	/// normal is skinNormal (SbLowerTissue.FacesSkin): a skin vertex buried
+	/// past the middle of a hand or a finger lies nearer to its back, which
+	/// runs with the skin and pushes nothing - the palm it went in through is
+	/// the side it is pushed back out of.</summary>
+	internal bool ClosestFacing(SbV3 p, float r, SbV3 skinNormal, out float gap, out SbV3 point, out SbV3 normal, out int tri, Query qr = null)
+	{
+		return ClosestIn(p, r, -1, skinNormal, out gap, out point, out normal, out tri, qr);
+	}
+
+	private bool ClosestIn(SbV3 p, float r, int hint, SbV3 facing, out float gap, out SbV3 point, out SbV3 normal, out int tri, Query qr)
+	{
 		Query query = qr ?? shared;
+		bool face = facing.Sqr > 0f;
 		gap = 0f;
 		point = (normal = default(SbV3));
 		tri = -1;
@@ -1672,7 +1561,7 @@ internal sealed class SbSurfaceSet
 				float v;
 				float num = PointTri(p, hint, out u, out v);
 				qStamp[hint] = qNow;
-				if (num < best)
+				if (num < best && (!face || SbLowerTissue.FacesSkin(NormalAt(hint, u, v), facing)))
 				{
 					best = num;
 					tri = hint;
@@ -1743,7 +1632,7 @@ internal sealed class SbSurfaceSet
 										float u2;
 										float v2;
 										float num22 = PointTri(p, num16, out u2, out v2);
-										if (num22 < best)
+										if (num22 < best && (!face || SbLowerTissue.FacesSkin(NormalAt(num16, u2, v2), facing)))
 										{
 											best = num22;
 											num10 = (float)Math.Sqrt(best);
@@ -1770,33 +1659,58 @@ internal sealed class SbSurfaceSet
 		}
 		int num23 = 9 * tri;
 		point = new SbV3(tri9[num23] + tri9[num23 + 3] * bu + tri9[num23 + 6] * bv, tri9[num23 + 1] + tri9[num23 + 4] * bu + tri9[num23 + 7] * bv, tri9[num23 + 2] + tri9[num23 + 5] * bu + tri9[num23 + 8] * bv);
-		int num24 = T[3 * tri];
-		int num25 = T[3 * tri + 1];
-		int num26 = T[3 * tri + 2];
-		Hit(num24);
-		Hit(num25);
-		Hit(num26);
-		SbV3 sbV2 = nrm[num24] * (1f - bu - bv) + nrm[num25] * bu + nrm[num26] * bv;
-		float num27 = (float)Math.Sqrt(sbV2.Sqr);
-		if (num27 > 1E-09f)
-		{
-			normal = sbV2 * (1f / num27);
-		}
-		else
-		{
-			SbV3 sbV3 = new SbV3(tri9[num23 + 4] * tri9[num23 + 8] - tri9[num23 + 5] * tri9[num23 + 7], tri9[num23 + 5] * tri9[num23 + 6] - tri9[num23 + 3] * tri9[num23 + 8], tri9[num23 + 3] * tri9[num23 + 7] - tri9[num23 + 4] * tri9[num23 + 6]);
-			float num28 = (float)Math.Sqrt(sbV3.Sqr);
-			normal = ((num28 > 1E-20f) ? (sbV3 * (1f / num28)) : new SbV3(0f, 0f, 1f));
-		}
+		normal = NormalAt(tri, bu, bv);
 		gap = SbV3.Dot(p - point, normal);
 		return true;
 	}
 
-	internal bool LineNeed(SbV3 p, SbV3 n, float dmax, float units, float faceZero, float faceFull, out float need, out float depth, Query qr = null)
+	/// <summary>The surface's unit normal on triangle t at (u, v): its
+	/// corners' normals blended, or the triangle's own where those cancel.</summary>
+	private SbV3 NormalAt(int t, float u, float v)
+	{
+		int a = T[3 * t];
+		int b = T[3 * t + 1];
+		int c = T[3 * t + 2];
+		Hit(a);
+		Hit(b);
+		Hit(c);
+		SbV3 sbV = nrm[a] * (1f - u - v) + nrm[b] * u + nrm[c] * v;
+		float num = (float)Math.Sqrt(sbV.Sqr);
+		if (num > 1E-09f)
+		{
+			return sbV * (1f / num);
+		}
+		int num2 = 9 * t;
+		SbV3 sbV2 = new SbV3(tri9[num2 + 4] * tri9[num2 + 8] - tri9[num2 + 5] * tri9[num2 + 7], tri9[num2 + 5] * tri9[num2 + 6] - tri9[num2 + 3] * tri9[num2 + 8], tri9[num2 + 3] * tri9[num2 + 7] - tri9[num2 + 4] * tri9[num2 + 6]);
+		float num3 = (float)Math.Sqrt(sbV2.Sqr);
+		return (num3 > 1E-20f) ? (sbV2 * (1f / num3)) : new SbV3(0f, 0f, 1f);
+	}
+
+	/// <summary>The surface's velocity at a triangle, its corners' mean (valid
+	/// for a triangle Closest or Ray returned this frame).</summary>
+	internal SbV3 VelocityOf(int tri)
+	{
+		if (tri < 0 || tri >= TriangleCount)
+		{
+			return default(SbV3);
+		}
+		return (vel[T[3 * tri]] + vel[T[3 * tri + 1]] + vel[T[3 * tri + 2]]) * (1f / 3f);
+	}
+
+	/// <summary>
+	/// What a skin point at p (outward normal n) needs to get under the
+	/// bodies on its line: the deepest face of a body under it that it
+	/// takes (need, saturating at dmax; depth = that face's depth). own =
+	/// the skin of the part the point is on: a body lying under the skin is
+	/// taken by the skin it lies nearest to (SbOwnSkin).
+	/// </summary>
+	internal bool LineNeed(SbV3 p, SbV3 n, float dmax, float units, float faceZero, float faceFull, out float need, out float depth, Query qr = null, SbOwnSkin own = null)
 	{
 		Query query = qr ?? shared;
 		need = 0f;
 		depth = 0f;
+		query.NeedTri = -1;
+		query.NeedGate = 1f;
 		if (TriangleCount == 0 || gx == 0)
 		{
 			return false;
@@ -1864,11 +1778,6 @@ internal sealed class SbSurfaceSet
 			array4[num9 + 1] = num7;
 			array5[num9 + 1] = num8;
 		}
-		PassDepths pass = Pass;
-		float from = pass.From;
-		float to = pass.To;
-		float num10 = from * units;
-		float num11 = to * units;
 		float num12 = 0f;
 		float num13 = 0f;
 		for (int j = 0; j < m; j++)
@@ -1877,10 +1786,9 @@ internal sealed class SbSurfaceSet
 			{
 				continue;
 			}
-			float num14 = TPass[array5[j]];
+			int num14 = array5[j];
 			float num15 = 0f - array[j];
-			bool flag = !THand[array5[j]];
-			float num16 = (flag ? num3 : num2);
+			float num16 = (THand[num14] ? num2 : num3);
 			for (int k = j + 1; k < m; k++)
 			{
 				if (array2[k] > 0f)
@@ -1889,73 +1797,51 @@ internal sealed class SbSurfaceSet
 					break;
 				}
 			}
-			float num17 = num16;
-			if (!flag && num16 > num2)
+			float num17 = Gates(num14, num15, num16, num2, array3[j], array4[j], units, out var passGate);
+			if (!(num17 > 0f))
 			{
-				num16 = num2;
+				continue;
 			}
-			float num18 = 1f;
-			bool flag2 = TBlend[array5[j]];
-			float fade3;
-			if (flag2)
+			int num19 = T[3 * num14];
+			int num20 = T[3 * num14 + 1];
+			int num21 = T[3 * num14 + 2];
+			float num22 = array3[j];
+			float num23 = array4[j];
+			float num24 = 1f - num22 - num23;
+			Hit(num19);
+			Hit(num20);
+			Hit(num21);
+			SbV3 sbV = nrm[num19] * num24 + nrm[num20] * num22 + nrm[num21] * num23;
+			float num25 = (float)Math.Sqrt(sbV.Sqr);
+			float num26 = ((num25 > 1E-09f) ? ((0f - (sbV.x * n.x + sbV.y * n.y + sbV.z * n.z)) / num25) : 1f);
+			num26 = (num26 - faceZero) / (faceFull - faceZero);
+			num26 = ((num26 <= 0f) ? 0f : ((num26 >= 1f) ? 1f : (num26 * num26 * (3f - 2f * num26))));
+			float num27 = Sat(num15, dmax) * num26 * num17;
+			if (num27 > num12 && own != null && num16 < 0f)
 			{
-				float num19 = HitHand(array5[j], array3[j], array4[j]);
-				float pk = TPassH[array5[j]];
-				float num20 = ((num17 > num2) ? num2 : num17);
-				float fade;
-				float num21 = ((num19 < 1f && GateArm(num15, 0f - num17, num14, units, out fade)) ? (fade * Chord(num17 - array[j], units)) : 0f);
-				float fade2;
-				float num22 = ((num19 > 0f && TNearH[array5[j]] && GateHand(num15, pk, units, out fade2)) ? (fade2 * MidFade(-0.5f * (array[j] + num20), num10, num11, pk) * Chord(num20 - array[j], units)) : 0f);
-				fade3 = (1f - num19) * num21 + num19 * num22;
-				if (!(fade3 > 0f))
-				{
-					continue;
-				}
+				// The body lies under the skin, its near face -num16 deep
+				// on the line.
+				num27 *= own.Share(p.x + n.x * num16, p.y + n.y * num16, p.z + n.z * num16, 0f - num16);
 			}
-			else
+			if (num27 > num12)
 			{
-				if (!Gate(array5[j], num15, 0f - num16, num14, units, out fade3))
-				{
-					continue;
-				}
-				if (!flag)
-				{
-					num18 = (-0.5f * (array[j] + num16) - num10 * num14) / ((num11 - num10) * num14);
-					num18 = ((num18 <= 0f) ? 1f : ((num18 >= 1f) ? 0f : (1f - num18 * num18 * (3f - 2f * num18))));
-				}
-			}
-			int num23 = array5[j];
-			int num24 = T[3 * num23];
-			int num25 = T[3 * num23 + 1];
-			int num26 = T[3 * num23 + 2];
-			float num27 = array3[j];
-			float num28 = array4[j];
-			float num29 = 1f - num27 - num28;
-			Hit(num24);
-			Hit(num25);
-			Hit(num26);
-			SbV3 sbV = nrm[num24] * num29 + nrm[num25] * num27 + nrm[num26] * num28;
-			float num30 = (float)Math.Sqrt(sbV.Sqr);
-			float num31 = ((num30 > 1E-09f) ? ((0f - (sbV.x * n.x + sbV.y * n.y + sbV.z * n.z)) / num30) : 1f);
-			num31 = (num31 - faceZero) / (faceFull - faceZero);
-			num31 = ((num31 <= 0f) ? 0f : ((num31 >= 1f) ? 1f : (num31 * num31 * (3f - 2f * num31))));
-			float num32 = 1f;
-			if (!flag2)
-			{
-				num32 = (num16 - array[j]) / (ChordFullM * units);
-				num32 = ((num32 >= 1f) ? 1f : ((num32 <= 0f) ? 0f : (num32 * num32 * (3f - 2f * num32))));
-			}
-			float num33 = Sat(num15, dmax) * num18 * num31 * num32 * fade3;
-			if (num33 > num12)
-			{
-				num12 = num33;
+				num12 = num27;
 				num13 = num15;
+				query.NeedTri = num14;
+				query.NeedGate = passGate;
 			}
 		}
 		need = num12;
 		depth = num13;
 		return num12 > 0f;
 	}
+
+	/// <summary>The triangle the last LineNeed on the set's own query took
+	/// its need from (-1 = none).</summary>
+	internal int NeedTriangle => shared.NeedTri;
+
+	/// <summary>The pass gate of that face (1 = fully taken).</summary>
+	internal float NeedGate => shared.NeedGate;
 
 	internal float LineDepth(float units)
 	{
@@ -1976,13 +1862,41 @@ internal sealed class SbSurfaceSet
 		return num;
 	}
 
-	private bool Gate(int t, float d, float back, float pk, float units, out float fade)
+	/// <summary>
+	/// How much of a body under the skin a skin point takes (0..1), by the
+	/// gates of the triangle its line goes in through: d = the depth of
+	/// that face under the point, exit = where the line leaves the body
+	/// again (above zero outside the skin; below it the body lies under
+	/// that much flesh), up = the hands' range outside the skin, hu / hv =
+	/// where the triangle was hit. The triangle's own pass depths count,
+	/// the ones Contact > Passes through at moves. pass = the same gates
+	/// without the thin body's chord: how far the body is short of passing
+	/// through (1 = not past it).
+	/// </summary>
+	private float Gates(int t, float d, float exit, float up, float hu, float hv, float units, out float pass)
 	{
-		if (THand[t])
+		bool flag = THand[t];
+		bool flag2 = TBlend[t];
+		float num = TPass[t];
+		float num2 = (flag2 ? TPassH[t] : num);
+		float num3 = (flag2 ? HitHand(t, hu, hv) : (flag ? 1f : 0f));
+		float num4 = 0f;
+		float num5 = 0f;
+		float passArm = 0f;
+		float passHand = 0f;
+		if (num3 < 1f && GateArm(d, 0f - exit, num, units, out var fade))
 		{
-			return GateHand(d, pk, units, out fade);
+			passArm = fade;
+			num4 = fade * Chord(exit + d, units);
 		}
-		return GateArm(d, back, pk, units, out fade);
+		if (num3 > 0f && (!flag2 || TNearH[t]) && GateHand(d, num2, units, out var fade2))
+		{
+			float num6 = ((exit > up) ? up : exit);
+			passHand = fade2 * MidFade(0.5f * (d - num6), Pass.From * units, Pass.To * units, num2);
+			num5 = passHand * Chord(num6 + d, units);
+		}
+		pass = (1f - num3) * passArm + num3 * passHand;
+		return (1f - num3) * num4 + num3 * num5;
 	}
 
 	private static bool GateHand(float d, float pk, float units, out float fade)
@@ -2026,6 +1940,10 @@ internal sealed class SbSurfaceSet
 		return 1f;
 	}
 
+	/// <summary>An arm's gates: its deep face no deeper than ArmFrontM, its
+	/// middle (half way between that face, d, and the one it comes out of,
+	/// back under the skin) no deeper than ArmCentreMm, EntryM more for
+	/// every pass depth above 1.</summary>
 	private static bool GateArm(float d, float back, float pk, float units, out float fade)
 	{
 		fade = 0f;
@@ -2179,137 +2097,6 @@ internal sealed class SbSurfaceSet
 		float num32 = num3 + num6 * u + num9 * v - p.y;
 		float num33 = num4 + num7 * u + num10 * v - p.z;
 		return num31 * num31 + num32 * num32 + num33 * num33;
-	}
-
-	private void Walk(SbV3 p, SbV3 n, float from, float to, ref int m)
-	{
-		float t = from;
-		float t2 = to;
-		if (!Slab(p.x, n.x, Lo.x, Hi.x, ref t, ref t2) || !Slab(p.y, n.y, Lo.y, Hi.y, ref t, ref t2) || !Slab(p.z, n.z, Lo.z, Hi.z, ref t, ref t2))
-		{
-			return;
-		}
-		float num = p.x + n.x * t - g0.x;
-		float num2 = p.y + n.y * t - g0.y;
-		float num3 = p.z + n.z * t - g0.z;
-		int num4 = Clamp((int)(num * invCell), gx);
-		int num5 = Clamp((int)(num2 * invCell), gy);
-		int num6 = Clamp((int)(num3 * invCell), gz);
-		int num7 = ((n.x > 0f) ? 1 : (-1));
-		int num8 = ((n.y > 0f) ? 1 : (-1));
-		int num9 = ((n.z > 0f) ? 1 : (-1));
-		float num10 = Math.Abs(n.x);
-		float num11 = Math.Abs(n.y);
-		float num12 = Math.Abs(n.z);
-		float num13 = ((num10 > 1E-09f) ? (cell / num10) : float.MaxValue);
-		float num14 = ((num11 > 1E-09f) ? (cell / num11) : float.MaxValue);
-		float num15 = ((num12 > 1E-09f) ? (cell / num12) : float.MaxValue);
-		float num16 = ((num10 > 1E-09f) ? (t + ((num7 > 0) ? ((float)(num4 + 1) * cell - num) : (num - (float)num4 * cell)) / num10) : float.MaxValue);
-		float num17 = ((num11 > 1E-09f) ? (t + ((num8 > 0) ? ((float)(num5 + 1) * cell - num2) : (num2 - (float)num5 * cell)) / num11) : float.MaxValue);
-		float num18 = ((num12 > 1E-09f) ? (t + ((num9 > 0) ? ((float)(num6 + 1) * cell - num3) : (num3 - (float)num6 * cell)) / num12) : float.MaxValue);
-		float x = p.x;
-		float y = p.y;
-		float z = p.z;
-		float x2 = n.x;
-		float y2 = n.y;
-		float z2 = n.z;
-		float[] array = tri9;
-		int[] array2 = stamp;
-		int num19 = stampNow;
-		for (int i = 0; i < 4 * (gx + gy + gz) + 8; i++)
-		{
-			int num20 = (num6 * gy + num5) * gx + num4;
-			int j = cellStart[num20];
-			for (int num21 = j + cellCount[num20]; j < num21; j++)
-			{
-				int num22 = cellTris[j];
-				if (array2[num22] == num19)
-				{
-					continue;
-				}
-				array2[num22] = num19;
-				int num23 = 9 * num22;
-				float num24 = array[num23 + 3];
-				float num25 = array[num23 + 4];
-				float num26 = array[num23 + 5];
-				float num27 = array[num23 + 6];
-				float num28 = array[num23 + 7];
-				float num29 = array[num23 + 8];
-				float num30 = y2 * num29 - z2 * num28;
-				float num31 = z2 * num27 - x2 * num29;
-				float num32 = x2 * num28 - y2 * num27;
-				float num33 = num24 * num30 + num25 * num31 + num26 * num32;
-				if (num33 > -1E-12f && num33 < 1E-12f)
-				{
-					continue;
-				}
-				float num34 = 1f / num33;
-				float num35 = x - array[num23];
-				float num36 = y - array[num23 + 1];
-				float num37 = z - array[num23 + 2];
-				float num38 = (num35 * num30 + num36 * num31 + num37 * num32) * num34;
-				if (num38 < 0f || num38 > 1f)
-				{
-					continue;
-				}
-				float num39 = num36 * num26 - num37 * num25;
-				float num40 = num37 * num24 - num35 * num26;
-				float num41 = num35 * num25 - num36 * num24;
-				float num42 = (x2 * num39 + y2 * num40 + z2 * num41) * num34;
-				if (!(num42 < 0f) && !(num38 + num42 > 1f))
-				{
-					float num43 = (num27 * num39 + num28 * num40 + num29 * num41) * num34;
-					if (!(num43 < from) && !(num43 > to) && m < 48)
-					{
-						ct[m] = num43;
-						cf[m] = 0f - num33;
-						ctri[m] = num22;
-						cu[m] = num38;
-						cv[m] = num42;
-						m++;
-					}
-				}
-			}
-			if (num16 <= num17 && num16 <= num18)
-			{
-				if (num16 > t2)
-				{
-					break;
-				}
-				num4 += num7;
-				if (num4 < 0 || num4 >= gx)
-				{
-					break;
-				}
-				num16 += num13;
-			}
-			else if (num17 <= num18)
-			{
-				if (num17 > t2)
-				{
-					break;
-				}
-				num5 += num8;
-				if (num5 < 0 || num5 >= gy)
-				{
-					break;
-				}
-				num17 += num14;
-			}
-			else
-			{
-				if (num18 > t2)
-				{
-					break;
-				}
-				num6 += num9;
-				if (num6 < 0 || num6 >= gz)
-				{
-					break;
-				}
-				num18 += num15;
-			}
-		}
 	}
 
 	internal void PrepareQueries(SbContactPar par = null)

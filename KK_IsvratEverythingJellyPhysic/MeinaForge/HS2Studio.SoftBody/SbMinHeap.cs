@@ -16,11 +16,6 @@ internal sealed class SbMinHeap
 		key = new float[id.Length];
 	}
 
-	internal void Clear()
-	{
-		n = 0;
-	}
-
 	internal void Push(int i, float k)
 	{
 		if (n == id.Length)

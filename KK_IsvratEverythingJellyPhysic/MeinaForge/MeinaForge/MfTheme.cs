@@ -66,6 +66,10 @@ internal static class MfTheme
 
 	private static Rect _tipCandAnchor;
 
+	/// <summary>The candidate sits at the mouse (TipAtCursor), not under
+	/// its rect.</summary>
+	private static bool _tipCandCursor;
+
 	private static float _tipSince;
 
 	internal static float U { get; private set; } = 1f;
@@ -344,6 +348,10 @@ internal static class MfTheme
 		return r.Contains(m) && (!_clipOn || _hoverClip.Contains(m));
 	}
 
+	/// <summary>The control of the window that took the mouse last (a
+	/// slider: IejKit.Slider).</summary>
+	internal static int WindowHot;
+
 	/// <summary>A drag that was going on when the window closed is let go.</summary>
 	internal static void ClearHotControlIfWindowHidden(bool windowVisible)
 	{
@@ -351,11 +359,12 @@ internal static class MfTheme
 		{
 			return;
 		}
-		if (_scrollHot != 0 && GUIUtility.hotControl == _scrollHot)
+		if ((_scrollHot != 0 && GUIUtility.hotControl == _scrollHot) || (WindowHot != 0 && GUIUtility.hotControl == WindowHot))
 		{
 			GUIUtility.hotControl = 0;
 		}
 		_scrollHot = 0;
+		WindowHot = 0;
 	}
 
 	internal static float ScrollBar(Rect track, float scroll, float contentH, float viewH)
@@ -427,10 +436,34 @@ internal static class MfTheme
 		if (!string.IsNullOrEmpty(text) && Painting && IsHover(r))
 		{
 			_tipCandidate = text;
+			_tipCandCursor = false;
 			Vector2 p = GUIUtility.GUIToScreenPoint(r.position) - _winOrigin;
 			_tipCandAnchor = new Rect(p.x, p.y, r.width, r.height);
 		}
 	}
+
+	/// <summary>Offers a small tooltip for r, drawn beside the mouse while
+	/// it rests anywhere on r (a slider's whole row).</summary>
+	internal static void TipAtCursor(Rect r, string text)
+	{
+		if (!string.IsNullOrEmpty(text) && Painting && IsHover(r))
+		{
+			_tipCandidate = text;
+			_tipCandCursor = true;
+			Vector2 p = GUIUtility.GUIToScreenPoint(Event.current.mousePosition) - _winOrigin;
+			_tipCandAnchor = new Rect(p.x, p.y, 0f, 0f);
+		}
+	}
+
+	private static string _tipSized;
+
+	private static float _tipSizedMax;
+
+	private static float _tipSizedPad;
+
+	private static float _tipW;
+
+	private static float _tipH;
 
 	/// <summary>Draws the tooltip of this frame, after 0.35 s of rest, inside bounds.</summary>
 	internal static void DrawTooltip(Rect bounds)
@@ -444,20 +477,38 @@ internal static class MfTheme
 			_tipShown = _tipCandidate;
 			_tipSince = Time.unscaledTime;
 		}
-		if (_tipShown == null || GUIUtility.hotControl != 0 || Input.GetMouseButton(0) || Time.unscaledTime - _tipSince < 0.35f)
+		if (GUIUtility.hotControl != 0 || Input.GetMouseButton(0))
+		{
+			// A drag or a press: the rest is counted again from its end, so
+			// a slider let go of does not throw its tip up at once.
+			_tipSince = Time.unscaledTime;
+			return;
+		}
+		if (_tipShown == null || Time.unscaledTime - _tipSince < 0.35f)
 		{
 			return;
 		}
 		Rect anchor = _tipCandAnchor;
-		GUIContent content = Content(_tipShown);
-		float pad = S(11f);
-		float w = Mathf.Min(Mathf.Min(S(330f), bounds.width - S(16f)), _tipText.CalcSize(content).x + pad * 2f + S(2f));
-		float h = _tipText.CalcHeight(content, w - pad * 2f) + pad * 2f - S(2f);
-		float x = Mathf.Clamp(anchor.x, bounds.x + S(8f), bounds.xMax - w - S(8f));
-		float y = anchor.yMax + S(6f);
+		bool cursor = _tipCandCursor;
+		float pad = S(cursor ? 9f : 11f);
+		float wMax = Mathf.Min(S(cursor ? 270f : 330f), bounds.width - S(16f));
+		if (!ReferenceEquals(_tipSized, _tipShown) || _tipSizedMax != wMax || _tipSizedPad != pad)
+		{
+			// Measured once per text and width, not every frame it shows.
+			GUIContent content = Content(_tipShown);
+			_tipSized = _tipShown;
+			_tipSizedMax = wMax;
+			_tipSizedPad = pad;
+			_tipW = Mathf.Min(wMax, _tipText.CalcSize(content).x + pad * 2f + S(2f));
+			_tipH = _tipText.CalcHeight(content, _tipW - pad * 2f) + pad * 2f - S(2f);
+		}
+		float w = _tipW;
+		float h = _tipH;
+		float x = Mathf.Clamp(cursor ? (anchor.x + S(14f)) : anchor.x, bounds.x + S(8f), bounds.xMax - w - S(8f));
+		float y = anchor.yMax + S(cursor ? 20f : 6f);
 		if (y + h > bounds.yMax - S(8f))
 		{
-			y = anchor.y - h - S(6f);
+			y = anchor.y - h - S(cursor ? 10f : 6f);
 		}
 		Rect r = new Rect(Mathf.Round(x), Mathf.Round(Mathf.Max(bounds.y + S(4f), y)), Mathf.Round(w), Mathf.Round(h));
 		Shadow(r, 10f, 14f, 0.45f);

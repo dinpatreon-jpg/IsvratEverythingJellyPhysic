@@ -20,8 +20,6 @@ internal static class MfAutoTranslator
 
 	private static MethodInfo _isDisabled;
 
-	private static PropertyInfo _destination;
-
 	private static object _plugin;
 
 	private static Action _disableCall;
@@ -59,11 +57,6 @@ internal static class MfAutoTranslator
 			_disable = type.GetMethod("DisableAutoTranslator", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
 			_enable = type.GetMethod("EnableAutoTranslator", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
 			_isDisabled = type.GetMethod("IsTemporarilyDisabled", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
-		}
-		Type type2 = assembly.GetType("XUnity.AutoTranslator.Plugin.Core.AutoTranslatorSettings");
-		if (type2 != null)
-		{
-			_destination = type2.GetProperty("DestinationLanguage", BindingFlags.Static | BindingFlags.Public);
 		}
 	}
 
@@ -172,53 +165,6 @@ internal static class MfAutoTranslator
 		}
 		catch
 		{
-		}
-	}
-
-	internal static int DestinationLanguage()
-	{
-		try
-		{
-			Resolve();
-			if (_destination == null || _current == null || _current.GetValue(null) == null)
-			{
-				return -1;
-			}
-			string text = _destination.GetValue(null, null) as string;
-			if (string.IsNullOrEmpty(text))
-			{
-				return -1;
-			}
-			text = text.Trim().ToLowerInvariant();
-			if (text == "ja" || text.StartsWith("ja-"))
-			{
-				return 0;
-			}
-			if (text == "en" || text.StartsWith("en-"))
-			{
-				return 1;
-			}
-			switch (text)
-			{
-			default:
-				if (!text.StartsWith("zh-hant"))
-				{
-					if (text == "zh" || text.StartsWith("zh-"))
-					{
-						return 2;
-					}
-					return -1;
-				}
-				goto case "zh-tw";
-			case "zh-tw":
-			case "zh-hk":
-			case "zh-mo":
-				return 3;
-			}
-		}
-		catch
-		{
-			return -1;
 		}
 	}
 }

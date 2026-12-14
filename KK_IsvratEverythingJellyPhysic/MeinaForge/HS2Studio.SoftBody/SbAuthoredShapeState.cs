@@ -22,8 +22,6 @@ internal sealed class SbAuthoredShapeState
 
 	internal float ResidualMm;
 
-	internal float ParameterKey = float.NaN;
-
 	internal Vector3 ReferenceOrigin;
 
 	internal Quaternion ReferenceRotation;

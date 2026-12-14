@@ -10,7 +10,12 @@ internal static class SbGame
 	{
 		internal float[] Per;
 
+		/// <summary>Last asked for (entries unused for 30 s are dropped).</summary>
 		internal float Time;
+
+		/// <summary>The mesh's vertex count when its weights were read: a mesh
+		/// rewritten to another shape is read again.</summary>
+		internal int VertexCount;
 	}
 
 	internal static readonly string[] BreastAccessoryNodes = new string[2] { "a_n_nip_L", "a_n_nip_R" };
@@ -96,6 +101,34 @@ internal static class SbGame
 		return collider.m_Bound == DynamicBoneCollider.Bound.Inside;
 	}
 
+	private static readonly Dictionary<SkinnedMeshRenderer, Transform[]> bonesNow = new Dictionary<SkinnedMeshRenderer, Transform[]>();
+
+	private static int bonesFrame = -1;
+
+	/// <summary>A renderer's bones as they are this frame, read once a frame
+	/// (each read of SkinnedMeshRenderer.bones makes a new array; both
+	/// contact rigs check a body's bones for every character that ticks).
+	/// Main thread only; the array is read, never written.</summary>
+	internal static Transform[] BonesNow(SkinnedMeshRenderer smr)
+	{
+		if (smr == null)
+		{
+			return null;
+		}
+		int frameCount = Time.frameCount;
+		if (frameCount != bonesFrame)
+		{
+			bonesNow.Clear();
+			bonesFrame = frameCount;
+		}
+		if (!bonesNow.TryGetValue(smr, out var value))
+		{
+			value = smr.bones;
+			bonesNow[smr] = value;
+		}
+		return value;
+	}
+
 	internal static SkinnedMeshRenderer BodyRenderer(ChaControl cc)
 	{
 		if (!(cc != null))
@@ -166,7 +199,17 @@ internal static class SbGame
 				CollectUnlisted(cc.cusClothesSubCmp, result);
 			}
 			CollectAccessoryGarments(cc, result);
+			result.RemoveWhere(ClothSimHolds);
 		}
+	}
+
+	/// <summary>The garment carries ClothSim's simulated mesh (its name ends
+	/// in "_cloth", skinned to one bone that ClothSim moves): ClothSim draws
+	/// it, so it is not followed here.</summary>
+	private static bool ClothSimHolds(SkinnedMeshRenderer smr)
+	{
+		Mesh mesh = (smr != null) ? smr.sharedMesh : null;
+		return mesh != null && mesh.name != null && mesh.name.EndsWith("_cloth", StringComparison.Ordinal);
 	}
 
 	private static void CollectUnlisted(ChaClothesComponent[] components, HashSet<SkinnedMeshRenderer> result)
@@ -294,8 +337,12 @@ internal static class SbGame
 	private static float[] BoneWeightOf(Mesh mesh)
 	{
 		float realtimeSinceStartup = Time.realtimeSinceStartup;
-		if (_boneWeightOf.TryGetValue(mesh, out var value) && realtimeSinceStartup - value.Time < 30f)
+		// A mesh's weights stay what they were read as while it keeps its
+		// vertices: the garment check every half second (SbCloth) reads them
+		// once for as long as the mesh stands.
+		if (_boneWeightOf.TryGetValue(mesh, out var value) && value.VertexCount == mesh.vertexCount)
 		{
+			value.Time = realtimeSinceStartup;
 			return value.Per;
 		}
 		if (value == null && _boneWeightOf.Count > 256)
@@ -318,7 +365,7 @@ internal static class SbGame
 			}
 		}
 		float[] array = null;
-		if (mesh.isReadable)
+		if (MeinaForge.Compatibility.MfUnity.Readable(mesh))
 		{
 			BoneWeight[] boneWeights = mesh.boneWeights;
 			int num = -1;
@@ -357,6 +404,7 @@ internal static class SbGame
 		}
 		value.Per = array;
 		value.Time = realtimeSinceStartup;
+		value.VertexCount = mesh.vertexCount;
 		return array;
 	}
 
@@ -424,8 +472,31 @@ internal static class SbGame
 		return true;
 	}
 
+	/// <summary>Skin bones of the belly's mesh region: the navel ring
+	/// (cf_s_spine01) and the ring below it (cf_s_waist01). While the belly
+	/// region is on, its lattice takes them from the lower-body lattices
+	/// (SbSkin.LowerInput) and its garments from theirs (SbSkin.ExtraRegionBone).
+	/// The pelvis ring (cf_s_waist02) stays with the lower body: the hips and
+	/// the pubis.</summary>
+	internal static bool IsBellyBone(string name)
+	{
+		return name == "cf_s_spine01" || name == "cf_s_waist01";
+	}
+
+	/// <summary>The belly as a segment of the lattice model: the thigh's
+	/// model on the lower torso, one ring (both sides) from the ribs to the
+	/// pelvis, held at both ends like a calf at its joints.</summary>
+	internal const int BellySegment = 4;
+
+	/// <summary>Whether a segment's bones come per side (_L / _R): the limbs
+	/// do, the belly is one ring.</summary>
+	internal static bool SegmentSided(int segment)
+	{
+		return segment != BellySegment;
+	}
+
 	/// <summary>Skin bones of a limb segment (1 calf, 2 upper arm,
-	/// 3 forearm). Arms are taken per side.</summary>
+	/// 3 forearm) or of the belly (BellySegment). Arms are taken per side.</summary>
 	internal static bool IsSegmentBone(int segment, string name, string side)
 	{
 		switch (segment)
@@ -436,6 +507,8 @@ internal static class SbGame
 			return name.StartsWith("cf_s_arm0", StringComparison.Ordinal) && name.EndsWith("_" + side, StringComparison.Ordinal);
 		case 3:
 			return name.StartsWith("cf_s_forearm0", StringComparison.Ordinal) && name.EndsWith("_" + side, StringComparison.Ordinal);
+		case BellySegment:
+			return IsBellyBone(name);
 		default:
 			return false;
 		}
@@ -448,6 +521,7 @@ internal static class SbGame
 		{
 			2 => "cf_s_arm01",
 			3 => "cf_s_forearm01",
+			BellySegment => "cf_s_spine02",
 			_ => "cf_s_leg01",
 		};
 	}
@@ -459,6 +533,7 @@ internal static class SbGame
 		{
 			2 => new string[3] { "cf_s_forearm01", "cf_j_forearm01", "cf_s_elbo" },
 			3 => new string[5] { "cf_s_wrist", "cf_d_wrist", "cf_j_hand", "cf_s_hand", "cf_d_hand" },
+			BellySegment => new string[2] { "cf_s_waist02", "cf_j_waist02" },
 			_ => new string[5] { "cf_s_leg03", "cf_j_leg03", "cf_s_foot01", "cf_j_foot", "cf_s_foot02" },
 		};
 	}
@@ -471,6 +546,7 @@ internal static class SbGame
 		{
 			2 => "cf_s_arm02",
 			3 => "cf_s_forearm02",
+			BellySegment => "cf_s_waist01",
 			_ => "cf_s_leg02",
 		};
 	}
@@ -481,6 +557,7 @@ internal static class SbGame
 		{
 			2 => "Upper arms",
 			3 => "Forearms",
+			BellySegment => "Belly",
 			_ => "Calves",
 		};
 	}

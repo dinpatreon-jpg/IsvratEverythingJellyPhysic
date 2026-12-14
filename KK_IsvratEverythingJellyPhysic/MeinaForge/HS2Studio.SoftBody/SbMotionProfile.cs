@@ -70,7 +70,7 @@ internal sealed class SbMotionProfile
 	{
 		bool flag = false;
 		bool flag2 = false;
-		float num = (initialized ? (1f - (float)Math.Exp((0f - Math.Max(0f, Math.Min(0.1f, dt))) / 0.12f)) : 1f);
+		float num = (initialized ? (1f - (float)Math.Exp((0f - Math.Max(0f, Math.Min(SbClock.LongestSpan, dt))) / 0.12f)) : 1f);
 		for (int i = 0; i < 10; i++)
 		{
 			if (values[i] != target[i])

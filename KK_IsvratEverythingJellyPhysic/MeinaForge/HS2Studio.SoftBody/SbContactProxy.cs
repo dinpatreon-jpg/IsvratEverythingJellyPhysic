@@ -192,21 +192,6 @@ internal sealed class SbContactProxy
 		}
 	}
 
-	internal int Nearest(int w)
-	{
-		if (w < 0 || w >= Full)
-		{
-			return -1;
-		}
-		int num = 3 * w;
-		int num2 = ((EmbW[num + 1] > EmbW[num]) ? 1 : 0);
-		if (EmbW[num + 2] > EmbW[num + num2])
-		{
-			num2 = 2;
-		}
-		return EmbI[num + num2];
-	}
-
 	internal SbRefine RefineFor(float edgeM, int levels)
 	{
 		if (fineEdge == edgeM && fineLevels == levels)

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using UnityEngine;
 using System.Collections.Generic;
 
@@ -302,9 +302,31 @@ internal sealed class SbLowerTissue
 
 	internal bool Calf => Segment != 0;
 
-	/// <summary>Arms lie along X in the bind pose: the side comes from the
-	/// bones (L/R) and there is no body midline to keep the tissue off.</summary>
-	internal bool ArmMode => Segment >= 2;
+	/// <summary>The arm parts (2 upper arm, 3 forearm): they lie along X in
+	/// the bind pose, the side comes from the bones (L/R) and there is no body
+	/// midline to keep the tissue off. Sleeves follow them (SbSkin), the
+	/// arms' contact mask.</summary>
+	internal bool ArmMode => Segment == 2 || Segment == 3;
+
+	/// <summary>One whole ring of flesh (the arms, the belly): both sides in
+	/// one lattice, no cut and no hold at the body's midline.</summary>
+	internal bool FullRing => Segment >= 2;
+
+	/// <summary>The drive's velocity and acceleration smoothing, s, at any
+	/// frame rate (see PrepareFrame)...</summary>
+	internal const float DriveTauV = 1f / 60f;
+
+	internal const float DriveTauA = 1.5f / 60f;
+
+	/// <summary>...and, live below 60 fps, at least this many frames of the
+	/// rate in use.</summary>
+	internal static float DriveFramesV = 1f;
+
+	internal static float DriveFramesA = 1.5f;
+
+	/// <summary>Node speed (lattice units per second) under which a lattice
+	/// counts as quiet for its sleep rule (SleepNow); the self-test reads it.</summary>
+	internal static float SleepSpeed = 0.002f;
 
 	internal readonly float[] SectionS;
 
@@ -319,6 +341,160 @@ internal sealed class SbLowerTissue
 	internal readonly bool[] Pinned;
 
 	internal readonly float[] SCoord;
+
+	/// <summary>AxialProfile per node, from Configure.</summary>
+	private float[] axial;
+
+	/// <summary>The share of its push along the bone a node keeps against
+	/// its push across it, from Configure: 1 but above the knee, where the
+	/// push along the bone fades sooner (AxialProfile against
+	/// AcrossProfile).</summary>
+	private float[] alongShare;
+
+	/// <summary>Volume compliance factor per hex (JointVolumeSoft towards
+	/// a joint), from Configure.</summary>
+	private float[] hexSoft;
+
+	/// <summary>Each node's axis-spring softness for the substep in hand
+	/// (the room knee, the preload, the ceiling), read once where the node
+	/// starts the substep - see Step.</summary>
+	private float[] axisSoft;
+
+	/// <summary>How far the simulation stands ahead of the frame (s): the
+	/// substeps have one fixed length (Step), the last one runs past the
+	/// frame's time, and the frames until then only move the skin between
+	/// the last two substep states.</summary>
+	private float stepAhead;
+
+	/// <summary>The length of the last substep run (Step, showMix).</summary>
+	private float shownSub;
+
+	/// <summary>The substep length of the last solve, seconds.</summary>
+	internal float LastSub;
+
+	/// <summary>How much of a substep's hardening read - the edges' lock
+	/// (strain^8, edgeLock) and the axis spring's softness (the room knee,
+	/// the ceiling, axisSoft) - comes from where the node stands now; the
+	/// rest is what the last substeps read. Read afresh every substep, the
+	/// hardening is read at the predicted position, where the load's
+	/// velocity over one substep has carried the node 2-4 mm past its rest
+	/// (a hanging arm sits a quarter turn from its bind pose, 1.4 g against
+	/// the springs): an edge strained a tenth more is nearly twice as
+	/// stiff and pulls the node back twice as hard, the next prediction
+	/// lands short and the edge is soft again - three passes, cut off,
+	/// leave the node 1.5 mm to one side on odd substeps and to the other
+	/// on even ones, a two-substep cycle that never decays: 5 units/s at a
+	/// 10 ms substep, 13 at 17 ms (the substep squared, like the load's
+	/// travel), nothing on the thighs and the belly, which rest near their
+	/// bind pose with no load. Read over several substeps the hardening is
+	/// one value through the cycle and the cycle has nothing to feed on:
+	/// the arms rest at 0.001 units/s and sleep. At 0.15 the read spans six
+	/// or seven substeps; a violent motion still gets most of the change
+	/// within a few frames. The running amplitudes
+	/// are those of the fresh read (tune latlock 1 to compare).</summary>
+	internal static float LockBlend = 0.15f;
+
+	/// <summary>Self-test probe: one node (WaveNode) written to Wave at every
+	/// phase of every substep - its displacement against the node under it,
+	/// the axis spring's softness and its speed - for WaveLeft substeps.</summary>
+	internal int WaveNode = -1;
+
+	internal System.Text.StringBuilder Wave;
+
+	internal int WaveLeft;
+
+	private void WaveRow(string phase, int k)
+	{
+		int n = WaveNode;
+		float rx = U[n].x;
+		float ry = U[n].y;
+		float rz = U[n].z;
+		if (n >= JA)
+		{
+			rx -= U[n - JA].x;
+			ry -= U[n - JA].y;
+			rz -= U[n - JA].z;
+		}
+		Wave.Append(k).Append(',').Append(Steps).Append(',').Append(phase).Append(',')
+			.Append(Fmt(rx)).Append(',').Append(Fmt(ry)).Append(',').Append(Fmt(rz)).Append(',')
+			.Append(Fmt((float)Math.Sqrt(rx * rx + ry * ry + rz * rz))).Append(',')
+			.Append(Fmt(axisSoft[n])).Append(',').Append(Fmt((float)Math.Sqrt(Velocity[n].Sqr))).Append(',')
+			.Append(Fmt(lambdaAxis[n * 3])).Append(',').Append(Fmt(lambdaAxis[n * 3 + 1])).Append(',').Append(Fmt(lambdaAxis[n * 3 + 2])).Append('\n');
+	}
+
+	/// <summary>Self-test record (skinrec), once: the lattice's size, every
+	/// node's room, drive gain, mass switch and ceiling, and the skin's map
+	/// onto the nodes.</summary>
+	internal void RecHeader(System.IO.BinaryWriter w)
+	{
+		w.Write(N);
+		w.Write(J);
+		w.Write(A);
+		w.Write(L);
+		w.Write(JA);
+		w.Write(ML);
+		for (int i = 0; i < N; i++)
+		{
+			w.Write(uLim[i]);
+			w.Write(gainArr[i]);
+			w.Write(invMass[i]);
+			w.Write(cap[i]);
+		}
+		int nv = SkinVertex.Length;
+		w.Write(nv);
+		for (int i = 0; i < nv; i++)
+		{
+			w.Write(SkinVertex[i]);
+			w.Write(SkinScale[i]);
+			w.Write((SkinLimit != null && i < SkinLimit.Length) ? SkinLimit[i] : 0f);
+		}
+		for (int i = 0; i <= nv; i++)
+		{
+			w.Write(SkinStart[i]);
+		}
+		int nw = SkinStart[nv];
+		w.Write(nw);
+		for (int i = 0; i < nw; i++)
+		{
+			w.Write(SkinNode[i]);
+			w.Write(SkinWeight[i]);
+		}
+	}
+
+	/// <summary>Self-test record (skinrec), every frame: the step the
+	/// lattice ran and each node's state before and after its last substep,
+	/// its drive (now and its slow part) and its speed.</summary>
+	internal void RecState(System.IO.BinaryWriter w)
+	{
+		w.Write(LastDt);
+		w.Write(Steps);
+		w.Write(LastSub);
+		w.Write(showMix);
+		w.Write(stepAhead);
+		w.Write(skinLimitScale);
+		for (int i = 0; i < N; i++)
+		{
+			RecV(w, U[i]);
+			RecV(w, old[i]);
+			RecV(w, accel[i]);
+			RecV(w, accLP2[i]);
+			RecV(w, Velocity[i]);
+		}
+	}
+
+	private static void RecV(System.IO.BinaryWriter w, SbV3 v)
+	{
+		w.Write(v.x);
+		w.Write(v.y);
+		w.Write(v.z);
+	}
+
+	/// <summary>Where between the last two substep states the skin is drawn
+	/// (SkinField): the simulation runs in whole substeps and up to one ahead
+	/// of the frame (stepAhead), so the skin is read at the frame's own time,
+	/// between the state before the last substep (old) and after it (U).
+	/// 1 when the simulation stands exactly at the frame's time.</summary>
+	private float showMix = 1f;
 
 	internal readonly float[] Theta;
 
@@ -360,6 +536,29 @@ internal sealed class SbLowerTissue
 
 	internal readonly float[] SkinScale;
 
+	/// <summary>Per skin vertex: its distance from the limb's axis at rest
+	/// (the inward limit, SkinInShare).</summary>
+	internal readonly float[] SkinRadius;
+
+	/// <summary>Per skin vertex of the belly: its distance over the surface
+	/// to the still skin at the region's edge (the ribs above, the pelvis
+	/// below); null on the limbs (AlongSlope).</summary>
+	private readonly float[] skinEdgeDistance;
+
+	/// <summary>The most the belly's skin slides along the spine, as a share
+	/// of its distance to the still skin at the region's edge. The pelvis
+	/// under the belly does not move; skin that slides down towards it by
+	/// more than the distance it has folds over the still skin, and by most
+	/// of it stands as a ledge on the hips, close to a right angle in
+	/// profile. The skin's ceiling (SkinLimit) grows with the part's
+	/// strength and holds the swing's size, not this: the room along the
+	/// surface is the distance itself, whatever the strength. A soft limit
+	/// (the slide over (1 + (slide / room)^4)^(1/4)): a slide of half the
+	/// room passes whole, the room itself is never reached. The motion
+	/// across the spine - forward, back, sideways - is not touched
+	/// (self-test: tune alongslope).</summary>
+	internal static float AlongSlope = 0.35f;
+
 	internal readonly SbV3[] U;
 
 	internal readonly SbV3[] Velocity;
@@ -368,13 +567,13 @@ internal sealed class SbLowerTissue
 
 	private readonly SbV3[] accel;
 
+
 	private readonly SbV3[] load;
 
 	private readonly SbV3[] relax;
 
 	private readonly float[] lambdaAxis;
 
-	private readonly float[] riseStop;
 
 	private readonly float[] invMass;
 
@@ -388,12 +587,10 @@ internal sealed class SbLowerTissue
 	/// space): the share of the body's motion that pushes it.</summary>
 	private readonly float[] pushDir;
 
-	/// <summary>Per node: the thigh's own share of it (none on the butt,
-	/// the calf and the arms) - where the rest calming acts.</summary>
-	private readonly float[] thighOwn;
-
-	/// <summary>Seconds the body has been still (rest calming).</summary>
-	private float stillTime;
+	/// <summary>Per node: how much of it is a limb's own flesh, held along
+	/// its bone (AlongPush) - a calf's and an arm's node whole, a thigh's
+	/// by the thigh's share of it, the belly's not at all.</summary>
+	private readonly float[] limbFlesh;
 
 	private readonly float[] impactArr;
 
@@ -426,6 +623,24 @@ internal sealed class SbLowerTissue
 	private readonly float[] largeStep;
 
 	private readonly float[] largeInvRef2;
+	/// <summary>The large-motion damping's reach for a swing (LargeSwingRoom
+	/// rooms), as 1 / reach^2.</summary>
+	private readonly float[] largeSwingInv2;
+
+	/// <summary>Each node's displacement (over the node beneath, as
+	/// Softness reads it) averaged over KneeMeanTau: its slow part, which
+	/// the knee and the large-motion damping take in full (KneeSwing,
+	/// LargeSwingRoom).</summary>
+	private readonly SbV3[] kneeMean;
+
+	/// <summary>Time since the lattice started (Reset), up to KneeMeanTau:
+	/// until then the mean follows the node at once, so the first sag under
+	/// gravity is held by the whole knee.</summary>
+	private float kneeFresh;
+
+	/// <summary>The root of KneeSwing (Step sets it, Softness reads
+	/// it).</summary>
+	private float kneeRoot = 1f;
 
 	private readonly float[] frictionFactor;
 
@@ -434,6 +649,19 @@ internal sealed class SbLowerTissue
 	private readonly float[] dashC;
 
 	private readonly float[] largeC;
+
+	/// <summary>The past-the-room damping (WallZeta): each node's chain
+	/// coefficient at one unit of WallShare (WallZeta of its spring's
+	/// critical damping), the same as a rate, the rate's share of a substep,
+	/// and the node's unit count this substep (wallNow, set where the
+	/// spring's softness is read, from the swing of that substep).</summary>
+	private readonly float[] wallC;
+
+	private readonly float[] wallGain;
+
+	private readonly float[] wallStep;
+
+	private readonly float[] wallNow;
 
 	private readonly float[] preload;
 
@@ -474,6 +702,27 @@ internal sealed class SbLowerTissue
 	internal float Tone = 1f;
 
 	internal float MaxDisplacement;
+
+	/// <summary>Debug mode: the largest node displacement (units) and the
+	/// largest share of a node's room (uLim) taken since the Timeline line
+	/// last read them (SbChara.SoftPartsState clears them). The room counts
+	/// a node's displacement over the node beneath it, as Softness reads
+	/// it.</summary>
+	internal float PeakDisplacement;
+
+	internal float PeakRoomShare;
+
+	/// <summary>Debug mode: the largest factor bracing puts on a node's
+	/// damping now (1 = not braced).</summary>
+	internal float BraceDampingNow()
+	{
+		float k = 0f;
+		for (int i = 0; i < N; i++)
+		{
+			k = Math.Max(k, braceK[i]);
+		}
+		return 1f + k * Bracing;
+	}
 
 	internal float MaxSpeed;
 
@@ -551,6 +800,39 @@ internal sealed class SbLowerTissue
 
 	internal static float SkinKnee = 0.7f;
 
+	/// <summary>How deep the swing may take the skin in along its own normal,
+	/// as a share of the vertex's distance from the limb's axis at rest
+	/// (SbLowerTissueVolume.InwardHeld). The flesh over a bone thins on the
+	/// side the motion comes from and swells on the side it goes to; it does
+	/// not sink through the bone. Past the knee of that depth (SkinKnee) the
+	/// vertex's whole swing is shortened, its direction kept, until its
+	/// inward part stands at the depth: the side going in stays a round dome
+	/// under its rest shape, its flanks run straight into the side that
+	/// swells, and the section stays convex - an egg, longer with every
+	/// percent of strength. Taking off the inward part alone, along each
+	/// vertex's own normal, leaves the flanks their whole motion along the
+	/// surface: the skin of the side going in spreads over them into a flat
+	/// cap wider than the limb, with a corner at its rim and a notch behind
+	/// it.</summary>
+	internal static float SkinInShare = 0.45f;
+
+	/// <summary>The power the inward limit follows the skin ceiling's scale
+	/// by: a strength that carries the ceiling eight times as far lets the
+	/// skin in a quarter deeper.</summary>
+	internal static float SkinInFollow = 0.1f;
+
+	private float skinInScale = 1f;
+
+	private float skinInScaleButt = 1f;
+
+	/// <summary>How deep the swing may take skin vertex k in along its
+	/// normal, in the lattice's units (SkinInShare); butt = the vertex's
+	/// butt share.</summary>
+	internal float SkinInDepth(int k, float butt)
+	{
+		return SkinInShare * SkinRadius[k] * (skinInScale + (skinInScaleButt - skinInScale) * butt);
+	}
+
 	internal static int SurfaceSmoothing = 100;
 
 	internal static float MobilitySlope = 1.5f;
@@ -566,12 +848,39 @@ internal sealed class SbLowerTissue
 	private float zoneMid = 0.48f;
 
 	/// <summary>Along the thigh (s 0 = hip, 1 = knee) the tissue moves
-	/// fully down to ThighFadeStart and fades to still at ThighFadeEnd, so
-	/// the lower third moves too and the moving part ends without a visible
-	/// edge.</summary>
-	internal static float ThighFadeStart = 0.72f;
+	/// fully down to ThighFadeStart and fades to still at ThighFadeEnd
+	/// (ThighFade), so the swing is widest in the thigh's fleshy middle and
+	/// calms towards the knee, where the thigh is tendon and bone under thin
+	/// skin, with no visible edge. The push across the bone fades the same
+	/// way (AcrossProfile): the flesh above the knee is pushed as far into
+	/// its smaller room as the middle is into its own. Moving in full
+	/// further down, the knee end would swing widest of all, behind the
+	/// body's motion, like the weight of a pendulum hung from the hip;
+	/// fading from the thigh's middle, its lower third would hardly
+	/// move.</summary>
+	internal static float ThighFadeStart = 0.7f;
 
 	internal static float ThighFadeEnd = 1f;
+
+	/// <summary>The push of the body's motion along the bone dies out from
+	/// this share of the lattice's length (0 at its butt end, 1 at the knee)
+	/// to nothing at the knee (AxialProfile). Flesh pushed down the bone
+	/// into the still ring at the knee would squeeze the last rings, and
+	/// their volume would throw them out and in at every turn of a hard
+	/// downward motion. Across the bone the push fades with the room
+	/// (AcrossProfile).</summary>
+	internal static float DriveFadeStart = 0.72f;
+
+	/// <summary>Towards a joint the tissue's volume gives way: the hexes
+	/// there are this many times more compliant in volume (from
+	/// VolumeSoftFrom of the length to the joint ring). Flesh pushed along
+	/// the bone into the still ring at the knee needs somewhere to put its
+	/// volume, or the rings above the knee pop out and in on every turn of a
+	/// hard drop (the kneecap "shaking as if the textures were stuck"): it
+	/// compresses there, as thin flesh over a joint does.</summary>
+	internal static float JointVolumeSoft = 20f;
+
+	internal static float VolumeSoftFrom = 0.7f;
 
 	internal static float ZoneHoldMob = 0f;
 
@@ -614,30 +923,31 @@ internal sealed class SbLowerTissue
 	/// the T-pose, sideways = out and in): forward/back less, sideways more.
 	/// The push, not the stiffness: a spring much stiffer one way than the
 	/// others makes neighbouring nodes part ways, which shows as edges.
-	/// Sideways 1.25: with the thigh's x1.56 share (SbStyle.ThighGain) on
-	/// top, 1.5 swung it about twice as far sideways as forward strength
-	/// alone would - it bent and broke under a hard shake, and its small
-	/// after-swings stayed visible for long.</summary>
-	internal static float ThighPushForward = 0.45f;
+	/// With the thigh's x1.56 share (SbStyle.ThighGain) on top, sideways at
+	/// 1.5 swings it about twice as far sideways as forward (the thighs stand
+	/// out as if pried apart, bend and break under a hard shake), and both
+	/// at 0.45 the thigh hardly shows. Sideways half as much again as front
+	/// to back: the inner side of the thigh is held towards the crotch (the
+	/// skin's hold at the body's middle), so the same skin motion on the
+	/// lattice (measured: 3.0 mm sideways to 2.6 forward at 1.0 / 0.8) reads
+	/// 20-30 % weaker sideways. Along its bone the thigh takes AlongPush
+	/// of the push, as every limb's flesh does.</summary>
+	internal static float ThighPushForward = 0.8f;
 
-	internal static float ThighPushLateral = 1.25f;
+	internal static float ThighPushLateral = 1.2f;
 
-	/// <summary>Calming the thigh once the body is still: after
-	/// RestDelay seconds without body motion the thigh's flesh gets extra
-	/// damping, growing over RestRamp seconds up to RestBrake per second.
-	/// The first swings after a stop stay as they are; the long faint
-	/// tail of small swings is taken out, so the thigh comes to a full
-	/// stop instead of trembling on (its ring is the longest of the lower
-	/// body: Many's Bounce 0.72).</summary>
-	internal static float RestDelay = 0.6f;
-
-	internal static float RestRamp = 0.6f;
-
-	internal static float RestBrake = 6f;
-
-	/// <summary>Body motion (m/s2, LastIntensity) below which the body
-	/// counts as still for the rest calming - the level SleepNow wakes at.</summary>
-	internal static float RestQuiet = 0.12f;
+	/// <summary>The share of the body's push a limb's flesh takes along its
+	/// bone (AxisY). Flesh between two joints is held at both ends by the
+	/// run of its muscles: it swings across the bone and hardly slides along
+	/// it. With the whole push along the bone a thigh's flesh goes up and
+	/// down the leg as far as it swings sideways (67 mm against 61 at the
+	/// strongest setting, 25 against 22 at 100 %): the leg's widest part
+	/// travels along the leg and the thigh reads as a bone that changes
+	/// its shape; an arm's flesh goes along the arm four to five times as
+	/// far as across it (66 mm against 13-17), a slide nobody sees, and
+	/// the arm reads as still. The butt's share of a node keeps the whole
+	/// push (flesh on flesh, it bounces up and down); the belly is no limb.</summary>
+	internal static float AlongPush = 0.25f;
 
 	internal static float RelaxMax = 0.5f;
 
@@ -676,6 +986,56 @@ internal sealed class SbLowerTissue
 	internal static float CouplePeriodCompSoft = 1.2f;
 
 	internal static float LargeRefScale = 2.5f;
+	/// <summary>The room knee on a swing. The knee (Softness) hardens a
+	/// node's axis spring with its displacement: it holds the flesh's sag
+	/// and keeps a blow inside the node's room. Taken in full on a swing it
+	/// would be a wall at each end - on a strong motion the flesh would turn
+	/// 1.3 to 4.5 times as sharply as a sine of the same size (a knock), the
+	/// most along gravity, where the preload hardens it on the way down. So
+	/// the knee reads a node's slow part (kneeMean, its displacement's mean
+	/// over KneeMeanTau) in full and the swing around it at the root of
+	/// KneeSwing: at rest and in a held pose the knee, the sag and the shape
+	/// are the whole knee's, a swing gets KneeSwing of the hardening. A node
+	/// a body touches (touchNode) keeps the whole knee, so a touch and a
+	/// press are the whole knee's too.</summary>
+	internal static float KneeSwing = 0.35f;
+
+	internal static float KneeMeanTau = 0.4f;
+
+	/// <summary>Large-motion damping grows with a node's slow part over
+	/// largeRef (LargeRefScale) and with the swing around it over
+	/// LargeSwingRoom rooms (uLim): a swing is slowed before it reaches the
+	/// knee's hard part. With the swing's softer knee (KneeSwing) a model of
+	/// the fat layer (1.8 Hz, room 15 mm) turns at its ends 0.9-1.4 times as
+	/// sharply as a sine (2.2 on a slow sway hanging down) against 1.3-4.5
+	/// with the whole knee, and a dead stop from 0.8 m/s throws it 30-36 mm
+	/// against 28-39.</summary>
+	internal static float LargeSwingRoom = 1.4f;
+
+	/// <summary>Past its room a node's spring stiffens (the knee in
+	/// Softness) and the same dashpot holds a smaller share of it: 5 rooms
+	/// out the swing is 3 times as fast and a third as damped, so a node a
+	/// hard stop throws there comes back within a frame or two and rings -
+	/// the skin twitches where flesh settles. The swing's own stiffening
+	/// (1 + KneeSwing x (swing / room)^2, the swing counted from the node's
+	/// slow part, kneeMean) past WallFree (a swing of 2 rooms) adds damping
+	/// that grows with its root: WallZeta of the spring's critical damping
+	/// for each unit of that root over 1 (WallShare, at most WallMax), so
+	/// the hard part of the knee takes the swing's energy as it turns it.
+	/// The slow part adds none (a sag or a held pose past the room keeps
+	/// its pace), nor does a node a body touches (TouchOf: a press and its
+	/// release keep theirs). A model (wallsim2.py) of the fat layer (1.8
+	/// Hz, room 15 mm): sine swings of 19-41 mm within 0.7 mm of those
+	/// without it, a dead stop from 0.8 m/s 27.8 mm either way, from 1.4
+	/// m/s 39.8 mm against 40.1, the same hanging in gravity unchanged; a
+	/// loose surface link (Depth 95, room 1.6 mm) thrown at 1-2 m/s comes
+	/// back at 5.1-7.3 mm a frame against 8.4-14.1 and passes its rest by
+	/// 4.6-5.7 mm against 6.8-10.6.</summary>
+	internal static float WallZeta = 1.5f;
+
+	internal static float WallFree = 2.4f;
+
+	internal static float WallMax = 50f;
 
 	internal static float CoupleMuscle = 1f;
 
@@ -755,7 +1115,22 @@ internal sealed class SbLowerTissue
 	/// vertex on the midline). LimbEnvelope starts below it.</summary>
 	internal float CrotchS = FoldDefault;
 
-	internal static float MuscleBelly = 0.6f;
+	/// <summary>The least mobility of a muscle's belly - the middle of the
+	/// thigh's front, the calf's - against the fat over it (MuscleMobility;
+	/// elsewhere the muscle layer moves MuscleOfFat of the fat's mobility).
+	/// A belly that moved with the fat would carry the whole section across
+	/// the bone - at 0.6 about 0.7-0.85 of a vertex's swing in the thigh's
+	/// middle is the section's shift, at 0.3 about 0.55 - and the thigh
+	/// would read as bent.</summary>
+	internal static float MuscleBelly = 0.3f;
+
+	/// <summary>The muscle layer's mobility as a share of the fat's over
+	/// it (MuscleMobility). Muscle lies on the bone: the fat over it
+	/// swings and bulges on the soft side, the muscle under it moves three
+	/// quarters as much. Moving with the fat in full, it would carry the
+	/// whole section across the bone and the limb would read as
+	/// bent.</summary>
+	internal static float MuscleOfFat = 0.75f;
 
 	internal static float BellyOuter = 0.45f;
 
@@ -771,8 +1146,6 @@ internal sealed class SbLowerTissue
 
 	internal static float CoupleFollowsSpeed = 1f;
 
-	internal static float RiseStopLoose = 0.25f;
-
 	private readonly float[] layerRef = new float[2];
 
 	internal static float CapFollowsAmount = 1f;
@@ -781,21 +1154,137 @@ internal sealed class SbLowerTissue
 
 	internal static float StrainFreeAmount = 2f;
 
-	internal static float SkinFollowsAmount = 0f;
+	/// <summary>How the skin's ceiling follows a part's amount above
+	/// AmountFull x AmountStandard (exponent): the lattice's swing grows
+	/// with the amount, and a ceiling that stood still would flatten the
+	/// top of every swing - the skin would stand on its ceiling instead of
+	/// rounding off.</summary>
+	internal static float SkinFollowsAmount = 1f;
 
 	private float strainScale = 1f;
 
 	private float skinLimitScale = 1f;
 
+	private float skinLimitScaleButt = 1f;
+
+	private static float SkinFollow(float amount)
+	{
+		return (float)Math.Pow(Math.Max(1f, amount / (AmountFull * AmountStandard)), SkinFollowsAmount);
+	}
+
+	/// <summary>A part's strength (StrengthOf: its own amount x the
+	/// window's strength x the part's base, 0..StrengthMax) as the
+	/// lattice's amount. Up to 5 - a part's own slider at its standard,
+	/// at 100 % of a base of 1 - the amount grows as a power that ends at
+	/// AmountTop x AmountStandard; past 5 the amount goes on by the power
+	/// AmountOverPow of how far past. The lattice's swing grows far slower
+	/// than its amount: its rooms stiffen and its walls hold it
+	/// (ReachFree), so the shape stays round at the top of the range.</summary>
+	internal static float AmountFull = 2f;
+
+	internal static float AmountTop = 5f;
+
+	/// <summary>The most a part's strength is: its own amount at most 5 x
+	/// the window's 200 % x a base of 3.</summary>
+	internal const float StrengthMax = 30f;
+
+	/// <summary>The power the amount goes on by past a strength of 5
+	/// (AmountOf).</summary>
+	internal static float AmountOverPow = 0.75f;
+
+	private static float AmountOf(float strength)
+	{
+		float s = Clamp(strength, 0f, 5f);
+		if (s > 1f)
+		{
+			s = (float)Math.Pow(s, Math.Log(AmountTop / AmountFull) / Math.Log(5.0));
+		}
+		float amount = s * AmountFull * AmountStandard;
+		if (strength > 5f)
+		{
+			amount *= (float)Math.Pow(Math.Min(strength, StrengthMax) / 5f, AmountOverPow);
+		}
+		return amount;
+	}
+
+	/// <summary>The parts' strength at 100 % of the window's (BaseBoost),
+	/// times a part's own amount: the thigh and the butt carry soft fat
+	/// and show at 100 % what a base of 1 shows at 300 %, the belly at
+	/// 150 %; the upper arm's back hangs soft (2); the calf and the
+	/// forearm are firm muscle (1). The window's strength then runs from 0
+	/// to 200 % on top of it. A lattice's swing grows far slower than its
+	/// strength (its knee and its large-motion damping take more of a
+	/// larger swing) and levels off from a strength of about 6: a thigh on
+	/// a riding loop swings about 41 mm at 100 % and 47 mm at 200 %, and
+	/// past that a part's own sliders add little - a swing that grew on
+	/// would stand off its bone and read as a bent one.</summary>
+	internal static float BoostButt = 3f;
+
+	internal static float BoostThigh = 3f;
+
+	internal static float BoostCalf = 1f;
+
+	internal static float BoostUpperArm = 2f;
+
+	internal static float BoostForearm = 1f;
+
+	internal static float BoostBelly = 1.5f;
+
+	/// <summary>The base of a quick-panel region (SbChara.MeshGain: 1 butt,
+	/// 2 thigh, 3 calf, 4 upper arm, 5 forearm, 6 belly).</summary>
+	internal static float BaseBoost(int region)
+	{
+		switch (region)
+		{
+		case 1:
+			return BoostButt;
+		case 2:
+			return BoostThigh;
+		case 3:
+			return BoostCalf;
+		case 4:
+			return BoostUpperArm;
+		case 5:
+			return BoostForearm;
+		case 6:
+			return BoostBelly;
+		default:
+			return 1f;
+		}
+	}
+
+	/// <summary>A part's strength for the lattice: its own amount (its
+	/// sliders, at most 5) x the window's strength (gain, 0..2) x the
+	/// region's base (BaseBoost), 0..StrengthMax.</summary>
+	internal static float StrengthOf(float amount, float gain, int region)
+	{
+		return Clamp(Math.Min(amount, 5f) * gain * BaseBoost(region), 0f, StrengthMax);
+	}
+
 	internal static float CapFat = 1.1f;
 
 	internal static float CapMuscle = 0.75f;
 
-	internal static float CapKnee = 0.8f;
-
-	internal static float CapEmergency = 1.5f;
-
 	internal static float CeilStiff = 1f;
+
+	/// <summary>No layer's ceiling above this share of the limb's length,
+	/// whatever the amount: the ceiling grows with the amount, and on a thin
+	/// limb at a high strength it would pass the length itself.</summary>
+	internal static float CapOfLength = 0.28f;
+
+	/// <summary>A node's whole displacement runs free up to this share of
+	/// the limb's length and meets a soft wall from there: it is bent over
+	/// towards ReachTop at every substep (Step). The ceiling (cap) is a
+	/// hardening of a layer's spring, read where a trial pass leaves the
+	/// node and blended over substeps (LockBlend): it slows a node thrown
+	/// hard past it and does not stop it. A node that travelled the limb's
+	/// own length would trip the step's guard, which puts the lattice back
+	/// to rest - a jump of the skin.</summary>
+	internal static float ReachFree = 0.6f;
+
+	/// <summary>No node's whole displacement reaches this share of the
+	/// limb's length (see ReachFree).</summary>
+	internal static float ReachTop = 0.9f;
 
 	internal static float OwnerAbove = 0.08f;
 
@@ -804,6 +1293,14 @@ internal sealed class SbLowerTissue
 	internal static float OwnerBelowThigh = 0.02f;
 
 	internal static float ResponseMax = 4f;
+
+	/// <summary>The lattice's push (gainArr, gainLP) x this; a self-test
+	/// knob (tune latgain) for measuring, 1 in use.</summary>
+	internal static float GainScale = 1f;
+
+	/// <summary>The lattice's gravity load (gravityArr) x this; a self-test
+	/// knob (tune latgrav) for measuring, 1 in use.</summary>
+	internal static float GravScale = 1f;
 
 	internal static float CapMobility = 0.1f;
 
@@ -837,6 +1334,11 @@ internal sealed class SbLowerTissue
 
 	private SbV3[] velFiltered;
 
+	/// <summary>Per node: the drawn pose's own speed this frame, unfiltered -
+	/// a frame difference, as the touching bodies' surface speeds are, so a
+	/// hand resting on a moving body moves with it here too (GripTake).</summary>
+	private SbV3[] velPose;
+
 	private SbV3[] accFiltered;
 
 	private SbV3[] worldNow;
@@ -847,13 +1349,19 @@ internal sealed class SbLowerTissue
 
 	private bool history;
 
+	/// <summary>The last frame dropped the motion history (PrepareFrame): the
+	/// next one takes the body's speed as it finds it.</summary>
+	private bool driveSeed;
+
 	internal float LastIntensity;
 
 	internal static float Support = 1f;
 
 	internal static float ImpactGain = 1f;
 
-	internal static float ImpactTime = 0.03f;
+	/// <summary>The landing kick is spread over this long: at 0.03 s it would
+	/// be a two-substep slam of the flesh into its room.</summary>
+	internal static float ImpactTime = 0.1f;
 
 	internal static float SupportAverage = 1f;
 
@@ -861,13 +1369,15 @@ internal sealed class SbLowerTissue
 
 	internal static float LandLevel = 0.6f;
 
-	internal static float LightTime = 0.03f;
+	/// <summary>A fall counts as a fall after this long below LightLevel. At
+	/// 0.03 s (one or two frames) every brisk start of a downward move, and
+	/// the frame after a timeline loop's jump, would read as a fall, and the
+	/// "landing" kick would fire at the start of an ordinary drop - on top of
+	/// the flesh's own inertia at its stop, the flesh would go into the knee
+	/// twice.</summary>
+	internal static float LightTime = 0.1f;
 
 	internal static float StepMin = 0.2f;
-
-	internal static float RiseStop = 16f;
-
-	internal static float RiseFree = 0f;
 
 	private SbV3 comPrev;
 
@@ -891,7 +1401,30 @@ internal sealed class SbLowerTissue
 
 	private float sinceLanding = 1f;
 
-	internal static float BraceMax = 40f;
+	/// <summary>After a jump of the body (a timeline loop, a pose set) the
+	/// support term is held at nothing for this long and its means stay at
+	/// g. The frame after a jump reads as a fall of several g (the velocity
+	/// history starts from nothing); means initialised from that frame,
+	/// averaged over SupportAverage, would for seconds push the flesh down a
+	/// little less than g, and the thigh would hang displaced and creep back
+	/// over 5-6 s with a ripple on it (the long tremble at the top of the
+	/// thigh after a looped drop).</summary>
+	internal static float SupportHold = 0.1f;
+
+	private float supportHold;
+
+	/// <summary>Bracing: under a strong, lasting motion of the body (Effort
+	/// past BraceStart, full at BraceFull) a node's damping grows by
+	/// braceK x Bracing, braceK = BraceMax x (Tissue Bracing / 100) ^
+	/// BraceExp and at most BraceKMax (3x the damping): the butt's standard
+	/// (34) braces to 2.1x, every other lattice's (29: thighs, calves, arms,
+	/// belly) to 1.9x. Braced to 7-9x the flesh is overdamped: a body moving
+	/// hard (a timeline's or an animation's thrusts, 10 m/s2 and more) would
+	/// swing the butt or the belly about half as far as unbraced, the harder
+	/// the less (a model of the fat layer: 16-26 mm against 37-41).</summary>
+	internal static float BraceMax = 5.66f;
+
+	internal static float BraceKMax = 2f;
 
 	internal static float BraceExp = 1.5f;
 
@@ -975,6 +1508,10 @@ internal sealed class SbLowerTissue
 
 	private readonly float[] lpRate;
 
+	/// <summary>The outer layer's drive-filter coefficients this frame, per
+	/// column (PrepareFrame): exp, cos and sin of its filter step.</summary>
+	private float[] lpExpCol, lpCosCol, lpSinCol;
+
 	private readonly float[] lpComp;
 
 	private readonly float[] gainLP;
@@ -998,34 +1535,60 @@ internal sealed class SbLowerTissue
 
 	/// <summary>
 	/// How much of the lattice's motion the skin shows along the limb (s: 0 at
-	/// the upper bone, 1 at the lower one). The game's limbs are rings of
-	/// vertices a few centimetres apart, so a motion that starts or stops
-	/// within a ring or two is drawn as a corner in the outline.
+	/// the upper bone, 1 at the lower one; carry: how much of the fold carry
+	/// the vertex takes, 1 behind the limb, 0 in front of it and on the
+	/// cleft's floor). The game's limbs are rings of vertices a few
+	/// centimetres apart, so a motion that starts or stops within a ring or
+	/// two is drawn as a corner in the outline.
 	///
 	/// The joints hold the flesh. On calves and arms the motion builds
 	/// up over a quarter of the length from each joint (knee, ankle, elbow,
-	/// wrist, shoulder) and is full only in the middle; on the thigh it builds
-	/// up over about a third below the gluteal fold, is lifted a little on the
-	/// lower thigh and fades out over the last third before the knee. Strong
-	/// shaking bends the limb in a soft curve instead of breaking it at a
-	/// joint. The butt part above the fold keeps its own motion.
+	/// wrist, shoulder) and is full only in the middle; on the thigh it is
+	/// lifted a little on the lower thigh and fades out over the last third
+	/// before the knee. Strong shaking bends the limb in a soft curve instead
+	/// of breaking it at a joint. At the top of the thigh the butt's share and
+	/// the thigh's overlap behind and at the sides (FoldCarry): the cheek and
+	/// the thigh move on into each other and the gluteal fold moves with them
+	/// at about two thirds. In front the groin's crease is held: the butt's
+	/// share ends above the fold and the thigh's builds up over a third below
+	/// it. Held behind as in front, the fold would be a still band between
+	/// the moving cheek and the moving thigh - a seam between two parts. The
+	/// cleft's floor and the perineum stay held like the crotch: their small
+	/// triangles between the held midline and a carried wall would fold.
 	/// </summary>
-	private float LimbEnvelope(float s)
+	private float LimbEnvelope(float s, float carry)
 	{
 		if (ArmMode || Segment != 0)
 		{
 			return Smooth(0f, JointHold, s) * (1f - Smooth(1f - JointHold, 1f, s));
 		}
-		float butt = Smooth(FoldS - 0.02f, FoldS - 0.24f, s);
 		// The fold is found from behind and can sit above the crotch; the ramp
 		// starts at whichever of the two is lower on the leg.
 		float start = Math.Max(FoldS, CrotchS);
-		float top = Smooth(start - 0.05f, start + 0.3f, s);
 		float lower = (s > 0.4f && s < 0.76f) ? (0.5f - 0.5f * (float)Math.Cos((s - 0.4f) / 0.36f * Math.PI * 2.0)) : 0f;
 		float knee = 1f - Smooth(0.66f, 1.02f, s);
-		float thigh = top * (1f + ThighLowerLift * lower) * knee;
-		return butt + (1f - butt) * thigh;
+		float lift = (1f + ThighLowerLift * lower) * knee;
+		float butt = Smooth(FoldS - 0.02f, FoldS - 0.24f, s);
+		float held = butt + (1f - butt) * Smooth(start - 0.05f, start + 0.3f, s) * lift;
+		if (!(carry > 0f))
+		{
+			return held;
+		}
+		float buttOver = Smooth(FoldS + FoldCarryS, FoldS - FoldCarryS, s);
+		float carried = buttOver + (1f - buttOver) * Smooth(start - FoldCarryS, start + 0.3f, s) * lift;
+		return held + (carried - held) * Math.Min(1f, carry);
 	}
+
+	/// <summary>Share of the overlap of the butt's and the thigh's motion
+	/// over the gluteal fold behind and at the sides (LimbEnvelope): 1 moves
+	/// the fold on with the cheek and the thigh, 0 holds it still as the
+	/// groin is held in front (self-test: tune foldcarry).</summary>
+	internal static float FoldCarry = 1f;
+
+	/// <summary>How far, in s, the butt's share reaches below the gluteal
+	/// fold and the thigh's above it where the fold is carried
+	/// (LimbEnvelope).</summary>
+	internal static float FoldCarryS = 0.2f;
 
 	/// <summary>Share of the butt's inward motion kept, by the butt's style
 	/// or its "Pressed in" slider.</summary>
@@ -1123,7 +1686,7 @@ internal sealed class SbLowerTissue
 		for (int j = 0; j < num4; j++)
 		{
 			float num5 = m.Vertices[j].x * num3;
-			mine[j] = lowerBone[Dominant(m, j)] && (ArmMode || (left ? (num5 >= 0f) : (num5 > 0f)));
+			mine[j] = lowerBone[Dominant(m, j)] && (FullRing || (left ? (num5 >= 0f) : (num5 > 0f)));
 		}
 		Func<SbV3, float> func = (SbV3 p) => SbV3.Dot(sbLowerTissue.Hip - p, sbLowerTissue.AxisY) / sbLowerTissue.Length;
 		SectionS = new float[J];
@@ -1132,8 +1695,8 @@ internal sealed class SbLowerTissue
 			// Knee -> ankle. Starts a little below the knee so the thigh lattice
 			// (which ends just past the knee) and this one never share a vertex.
 			FoldS = -10f;
-			float s0 = (ArmMode ? 0.03f : 0.06f);
-			float s1 = (ArmMode ? 0.97f : 1f);
+			float s0 = (FullRing ? 0.03f : 0.06f);
+			float s1 = (FullRing ? 0.97f : 1f);
 			for (int k = 0; k < J; k++)
 			{
 				SectionS[k] = s0 + (s1 - s0) * (float)k / (float)(J - 1);
@@ -1233,7 +1796,7 @@ internal sealed class SbLowerTissue
 				}
 				float num22 = float.PositiveInfinity;
 				float num23 = b.x * num3;
-				if (num23 < -0.0001f && !ArmMode)
+				if (num23 < -0.0001f && !FullRing)
 				{
 					num22 = array2[num14].x * num3 / (0f - num23);
 				}
@@ -1314,6 +1877,8 @@ internal sealed class SbLowerTissue
 		Virtual = new bool[N];
 		Pinned = new bool[N];
 		SCoord = new float[N];
+		axial = new float[N];
+		alongShare = new float[N];
 		Theta = new float[N];
 		MidDistance = new float[N];
 		Thickness = new float[N];
@@ -1353,7 +1918,9 @@ internal sealed class SbLowerTissue
 		List<SbV3> list2 = new List<SbV3>();
 		for (int num43 = 0; num43 < num4; num43++)
 		{
-			if (lowerBone[Dominant(m, num43)] && Math.Abs(m.Vertices[num43].x) < 0.03f)
+			// The body's midline holds the crotch and the cleft still; a whole
+			// ring (the belly's navel line) has no still midline.
+			if (!FullRing && lowerBone[Dominant(m, num43)] && Math.Abs(m.Vertices[num43].x) < 0.03f)
 			{
 				list2.Add(m.Vertices[num43]);
 			}
@@ -1602,9 +2169,12 @@ internal sealed class SbLowerTissue
 				}
 			}
 			float x2 = ((num84 > 0.0001f) ? Math.Max(0f, 1f - num83 / num84) : 0f);
-			float num87 = (ArmMode ? 0f : (1f - Smooth(0.15f, 0.55f, Math.Abs(m.Vertices[num75].x))));
-			float holdMid = ArmMode ? 1f : Smooth(0.02f, 0.14f, Math.Abs(m.Vertices[num75].x));
-			float baseScale = (1f - Smooth(0.06f, 0.32f, x2) * num87) * LimbEnvelope(num76);
+			float num87 = (FullRing ? 0f : (1f - Smooth(0.15f, 0.55f, Math.Abs(m.Vertices[num75].x))));
+			float holdMid = FullRing ? 1f : Smooth(0.02f, 0.14f, Math.Abs(m.Vertices[num75].x));
+			// The fold is carried behind the limb (none in front, at the groin)
+			// and away from the cleft's floor (1 to 5 cm off the midline).
+			float carryAt = FoldCarry * Smooth(0f, 0.7f, 0.5f - 0.5f * (float)Math.Sin(num79)) * (FullRing ? 1f : Smooth(0.01f, 0.05f, Math.Abs(m.Vertices[num75].x)));
+			float baseScale = (1f - Smooth(0.06f, 0.32f, x2) * num87) * LimbEnvelope(num76, carryAt);
 			int nodeStart = list12.Count;
 			for (int num88 = 0; num88 < 4; num88++)
 			{
@@ -1647,7 +2217,7 @@ internal sealed class SbLowerTissue
 		List<float> list15 = new List<float>();
 		if (m.Triangles != null)
 		{
-			SmoothAlongSurface(m, list10, list14, (int v) => lowerBone[Dominant(m, v)] && !mine[v], list15);
+			SmoothAlongSurface(m, list10, list14, (int v) => lowerBone[Dominant(m, v)] && !mine[v], list15, !FullRing || ArmMode);
 		}
 		SkinLimit = new float[list10.Count];
 		for (int num91 = 0; num91 < SkinLimit.Length; num91++)
@@ -1660,11 +2230,16 @@ internal sealed class SbLowerTissue
 			}
 			SkinLimit[num91] = lim;
 		}
+		if (Segment == SbGame.BellySegment && list15.Count == list10.Count)
+		{
+			skinEdgeDistance = list15.ToArray();
+		}
 		SkinVertex = list10.ToArray();
 		SkinStart = list11.ToArray();
 		SkinNode = list12.ToArray();
 		SkinWeight = list13.ToArray();
 		SkinScale = list14.ToArray();
+		SkinRadius = radiusOf.ToArray();
 		if (m.Triangles != null)
 		{
 			BuildFoldGuard(m, list10, (int v) => lowerBone[Dominant(m, v)] && !mine[v]);
@@ -1681,9 +2256,8 @@ internal sealed class SbLowerTissue
 		uLim = new float[N];
 		gainArr = new float[N];
 		pushDir = new float[N * 3];
-		thighOwn = new float[N];
+		limbFlesh = new float[N];
 		impactArr = new float[N];
-		riseStop = new float[N];
 		gravityArr = new float[N];
 		damp = new float[N];
 		kMember = new float[N];
@@ -1697,9 +2271,15 @@ internal sealed class SbLowerTissue
 		dampFactor = new float[N];
 		largeStep = new float[N];
 		largeInvRef2 = new float[N];
+		largeSwingInv2 = new float[N];
+		kneeMean = new SbV3[N];
 		preload = new float[N];
 		dashC = new float[N];
 		largeC = new float[N];
+		wallC = new float[N];
+		wallGain = new float[N];
+		wallStep = new float[N];
+		wallNow = new float[N];
 		braceK = new float[N];
 		chainC = new float[L];
 		chainD = new float[L];
@@ -1734,7 +2314,17 @@ internal sealed class SbLowerTissue
 		band[2] = SurfaceThickness;
 	}
 
-	private static void SmoothAlongSurface(SbLowerMeshInput m, List<int> rows, List<float> scale, Func<int, bool> otherSide, List<float> heldDistance)
+	/// <summary>Smooths the skin scale over the region's surface and measures
+	/// each vertex's distance along the surface to the region's edge (the
+	/// skin ceiling grows from it). A cut piece of skin (stillEdge: a leg,
+	/// whose edge is the still skin of the waist and the crotch midline)
+	/// has its scale held at zero along that edge and at the midline, so
+	/// the motion fades to nothing there. A whole ring - the belly, an arm -
+	/// is held only at its two ends, and the envelope of its length
+	/// (JointHold) already holds them: zeroing its edge as well and
+	/// diffusing from there over a ring a hand and a half long would leave
+	/// the middle at a quarter and the navel pinned.</summary>
+	private static void SmoothAlongSurface(SbLowerMeshInput m, List<int> rows, List<float> scale, Func<int, bool> otherSide, List<float> heldDistance, bool stillEdge)
 	{
 		int count = rows.Count;
 		Dictionary<long, int> dictionary = new Dictionary<long, int>(count);
@@ -1769,7 +2359,7 @@ internal sealed class SbLowerTissue
 			int num = array[l];
 			array4[num] += scale[l];
 			array5[num]++;
-			if (Math.Abs(m.Vertices[rows[l]].x) < 0.02f)
+			if (stillEdge && Math.Abs(m.Vertices[rows[l]].x) < 0.02f)
 			{
 				array6[num] = true;
 			}
@@ -1792,12 +2382,18 @@ internal sealed class SbLowerTissue
 				if (flag && !flag2 && !otherSide(num5))
 				{
 					array6[array[num6]] = true;
-					array4[array[num6]] = 0f;
+					if (stillEdge)
+					{
+						array4[array[num6]] = 0f;
+					}
 				}
 				if (flag2 && !flag && !otherSide(num4))
 				{
 					array6[array[num7]] = true;
-					array4[array[num7]] = 0f;
+					if (stillEdge)
+					{
+						array4[array[num7]] = 0f;
+					}
 				}
 				if (!flag || !flag2)
 				{
@@ -2152,7 +2748,7 @@ internal sealed class SbLowerTissue
 		float num3 = ButtWeight[i];
 		double num4 = (double)num2 * Math.PI / 180.0;
 		float num5 = ThighFloor + (1f - ThighFloor) * (float)Math.Pow(0.5 + 0.5 * Math.Cos(num4 - (double)ThighCentre * Math.PI / 180.0), ThighExp);
-		float num6 = 1f - Smooth(ThighFadeStart, Math.Max(ThighFadeStart + 0.05f, ThighFadeEnd), num);
+		float num6 = ThighFade(num);
 		float num7 = 1f - GroinHold * Bump(num2, GroinCentre, GroinWidth) * Smooth(GroinFade, 0.02f, num);
 		float num8 = num5 * num6 * num7;
 		float num9 = (ButtFloor + (1f - ButtFloor) * Bump(num2, ButtCentre, ButtHalfWidth)) * (1f - Bump(num2, 110f, 70f)) * (float)Math.Pow(Smooth(ButtTop, ButtFull, num), ButtVertExp);
@@ -2267,7 +2863,7 @@ internal sealed class SbLowerTissue
 		float num3 = Smooth(0.02f, 0.18f, x) * (1f - num2) * (1f - BellyOuter * Bump(angle, 0f, 55f));
 		float num4 = Bump(angle, 275f, 85f) * Smooth(-0.42f, -0.2f, x);
 		float num5 = (num3 * (1f - num) + num4 * num) * Smooth(MidNear, MidFar, MidDistance[i]);
-		return Math.Max(0.75f * fatMob, MuscleBelly * num5);
+		return Math.Max(MuscleOfFat * fatMob, MuscleBelly * num5);
 	}
 
 	private void SetOwnership(bool withThigh)
@@ -2279,6 +2875,136 @@ internal sealed class SbLowerTissue
 		}
 	}
 
+	/// <summary>Self-test (latnoise): the lattice's fastest nodes - where
+	/// its motion sits while the body is still (layer, section, sector;
+	/// v virtual, p pinned; speed, displacement, drive, lattice units).</summary>
+	internal string NoiseReport(int top)
+	{
+		if (Velocity == null || U == null || accel == null)
+		{
+			return "no state";
+		}
+		List<int> idx = new List<int>(N);
+		for (int i = 0; i < N; i++)
+		{
+			idx.Add(i);
+		}
+		idx.Sort((int a, int b) => Velocity[b].Sqr.CompareTo(Velocity[a].Sqr));
+		float thr = SleepSpeed * SbSkin.LowerBindScale;
+		int moving = 0;
+		for (int i = 0; i < N; i++)
+		{
+			if (!Pinned[i] && Velocity[i].Sqr > thr * thr)
+			{
+				moving++;
+			}
+		}
+		System.Text.StringBuilder sb = new System.Text.StringBuilder();
+		sb.Append("moving ").Append(moving).Append('/').Append(N).Append(" steps ").Append(Steps).Append(" asleep ").Append(Asleep ? 1 : 0).Append(" intensity ").Append(LastIntensity.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)).Append(':');
+		for (int k = 0; k < top && k < idx.Count; k++)
+		{
+			int i = idx[k];
+			sb.Append(' ').Append(i).Append("[l").Append(i / JA).Append(" s").Append(i % JA / A).Append(" a").Append(i % A).Append(']')
+				.Append(Virtual[i] ? "v" : "").Append(Pinned[i] ? "p" : "")
+				.Append(" v=").Append(Math.Sqrt(Velocity[i].Sqr).ToString("F4", System.Globalization.CultureInfo.InvariantCulture))
+				.Append(" u=").Append(Math.Sqrt(U[i].Sqr).ToString("F4", System.Globalization.CultureInfo.InvariantCulture))
+				.Append(" a=").Append(Math.Sqrt(accel[i].Sqr).ToString("F2", System.Globalization.CultureInfo.InvariantCulture));
+		}
+		return sb.ToString();
+	}
+
+	/// <summary>Every node's state as CSV (the self-test's latdump): where it
+	/// sits in the lattice, its room and ceiling, its displacement and speed,
+	/// the drive, the gravity load and the creep on it. Lattice units.</summary>
+	internal string NodeDump()
+	{
+		System.Text.StringBuilder sb = new System.Text.StringBuilder("node,layer,section,sector,pinned,uLim,cap,ux,uy,uz,u,rel,soft,speed,accel,accLP2,load,gravGain,gain,relax,relaxShare\n");
+		for (int i = 0; i < N; i++)
+		{
+			SbV3 ui = U[i];
+			sb.Append(i).Append(',').Append(i / JA).Append(',').Append((i % JA) / A).Append(',').Append(i % A).Append(',')
+				.Append(Pinned[i] ? 1 : 0).Append(',')
+				.Append(Fmt(uLim[i])).Append(',').Append(Fmt(cap[i])).Append(',')
+				.Append(Fmt(ui.x)).Append(',').Append(Fmt(ui.y)).Append(',').Append(Fmt(ui.z)).Append(',').Append(Fmt((float)Math.Sqrt(ui.Sqr))).Append(',')
+				.Append(Fmt((i >= JA) ? (float)Math.Sqrt((ui - U[i - JA]).Sqr) : (float)Math.Sqrt(ui.Sqr))).Append(',')
+				.Append(Fmt((axisSoft != null && i < axisSoft.Length) ? axisSoft[i] : 0f)).Append(',')
+				.Append(Fmt((float)Math.Sqrt(Velocity[i].Sqr))).Append(',')
+				.Append(Fmt((accel != null) ? (float)Math.Sqrt(accel[i].Sqr) : 0f)).Append(',')
+				.Append(Fmt((accLP2 != null) ? (float)Math.Sqrt(accLP2[i].Sqr) : 0f)).Append(',')
+				.Append(Fmt((load != null) ? (float)Math.Sqrt(load[i].Sqr) : 0f)).Append(',')
+				.Append(Fmt(gravityArr[i])).Append(',').Append(Fmt(gainArr[i])).Append(',')
+				.Append(Fmt((float)Math.Sqrt(relax[i].Sqr))).Append(',').Append(Fmt(relaxShare[i])).Append('\n');
+		}
+		return sb.ToString();
+	}
+
+	private static string Fmt(float v)
+	{
+		return v.ToString("G6", System.Globalization.CultureInfo.InvariantCulture);
+	}
+
+	/// <summary>Where this lattice's skin may move and how far it does, by
+	/// lattice section from the top: the vertices' median ceiling (SkinLimit
+	/// x its scale x Reach, mm), median build scale, 90th percentile of the
+	/// swing envelope and of the raw outer-layer field right now (mm).</summary>
+	internal string CeilingReport()
+	{
+		if (U == null || SkinVertex == null || SkinLimit == null || SkinStart == null)
+		{
+			return "no state";
+		}
+		System.Globalization.CultureInfo ci = System.Globalization.CultureInfo.InvariantCulture;
+		int S = JA / A;
+		float mm = 1000f / SbSkin.LowerBindScale;
+		List<float>[] lim = new List<float>[S];
+		List<float>[] sc = new List<float>[S];
+		List<float>[] env = new List<float>[S];
+		List<float>[] raw = new List<float>[S];
+		for (int s = 0; s < S; s++)
+		{
+			lim[s] = new List<float>();
+			sc[s] = new List<float>();
+			env[s] = new List<float>();
+			raw[s] = new List<float>();
+		}
+		for (int i = 0; i < SkinVertex.Length; i++)
+		{
+			float ws = 0f;
+			float sec = 0f;
+			SbV3 u = default(SbV3);
+			for (int j = SkinStart[i]; j < SkinStart[i + 1]; j++)
+			{
+				int node = SkinNode[j];
+				float w = SkinWeight[j];
+				ws += w;
+				sec += w * (float)(node % JA / A);
+				u += U[node] * w;
+			}
+			int band = Math.Max(0, Math.Min(S - 1, (int)Math.Round(sec / Math.Max(1E-06f, ws))));
+			lim[band].Add(SkinLimit[i] * skinLimitScale * ThighReach * mm);
+			sc[band].Add(SkinScale[i]);
+			env[band].Add((skinMs != null && i < skinMs.Length) ? ((float)Math.Sqrt(2f * skinMs[i]) * mm) : 0f);
+			raw[band].Add((float)Math.Sqrt(u.Sqr) * SkinScale[i] * mm);
+		}
+		System.Text.StringBuilder sb = new System.Text.StringBuilder();
+		sb.Append("limitScale ").Append(skinLimitScale.ToString("F2", ci)).Append(" reach ").Append(ThighReach.ToString("F2", ci)).Append(" knee ").Append(SkinKnee.ToString("F2", ci)).Append(" in ").Append((SkinInShare * skinInScale).ToString("F2", ci)).Append(" | section: n ceiling/scale/envelope/raw");
+		for (int s = 0; s < S; s++)
+		{
+			if (lim[s].Count == 0)
+			{
+				continue;
+			}
+			sb.Append(" | s").Append(s).Append(": ").Append(lim[s].Count).Append(' ').Append(Pct(lim[s], 0.5f).ToString("F1", ci)).Append('/').Append(Pct(sc[s], 0.5f).ToString("F2", ci)).Append('/').Append(Pct(env[s], 0.9f).ToString("F1", ci)).Append('/').Append(Pct(raw[s], 0.9f).ToString("F1", ci));
+		}
+		return sb.ToString();
+	}
+
+	private static float Pct(List<float> v, float p)
+	{
+		v.Sort();
+		return v[Math.Max(0, Math.Min(v.Count - 1, (int)(p * (float)(v.Count - 1))))];
+	}
+
 	/// <summary>Resting: the tissue has settled, nothing
 	/// moves the body and nothing touches it - Step is skipped (it is the
 	/// costly part: 3 substeps x 4 constraint passes over ~550 nodes). The
@@ -2286,18 +3012,23 @@ internal sealed class SbLowerTissue
 	/// the body accelerates, tilts or is touched.</summary>
 	internal bool Asleep;
 
-	private int quietFrames;
+	private float quietTime;
+
+	/// <summary>Quiet this long (s of game time) and the lattice sleeps
+	/// (SleepNow).</summary>
+	internal const float SleepHoldS = 0.75f;
 
 	private SbV3[] sleepLoad;
 
 	internal void Wake()
 	{
 		Asleep = false;
-		quietFrames = 0;
+		quietTime = 0f;
 	}
 
-	/// <summary>True: skip this frame's Step.</summary>
-	internal bool SleepNow(bool touched)
+	/// <summary>True: skip this frame's Step. The lattice falls asleep once
+	/// it has been quiet for SleepHoldS of game time.</summary>
+	internal bool SleepNow(bool touched, float dt)
 	{
 		if (touched || !history || load == null || Velocity == null)
 		{
@@ -2330,10 +3061,11 @@ internal sealed class SbLowerTissue
 				num = Math.Max(num, Velocity[j].Sqr);
 			}
 		}
-		float num2 = 0.0003f * SbSkin.LowerBindScale;
+		float num2 = SleepSpeed * SbSkin.LowerBindScale;
 		if (num < num2 * num2 && LastIntensity < 0.06f)
 		{
-			if (++quietFrames >= 45)
+			quietTime += Math.Max(0f, dt);
+			if (quietTime >= SleepHoldS)
 			{
 				Asleep = true;
 				if (sleepLoad == null || sleepLoad.Length != N)
@@ -2346,7 +3078,7 @@ internal sealed class SbLowerTissue
 		}
 		else
 		{
-			quietFrames = 0;
+			quietTime = 0f;
 		}
 		return false;
 	}
@@ -2384,9 +3116,14 @@ internal sealed class SbLowerTissue
 		bool enabled2 = thigh.Enabled;
 		SetOwnership(enabled && enabled2);
 		skinButt = null;
+		shownScale = 0f;
 		ButtInward = butt.Inward;
 		ButtReach = (butt.Reach > 0f) ? butt.Reach : 1f;
 		ThighReach = (thigh.Reach > 0f) ? thigh.Reach : 1f;
+		// The direction sliders below 50: a share of the drawn motion along
+		// that axis, down to none at 0 (as for the bone zones).
+		buttShare = new SbV3(DirShare(butt.Lateral), DirShare(butt.Vertical), DirShare(butt.Forward));
+		thighShare = new SbV3(DirShare(thigh.Lateral), DirShare(thigh.Vertical), DirShare(thigh.Forward));
 		if (!enabled)
 		{
 			butt = Defaults(thigh: false);
@@ -2401,8 +3138,8 @@ internal sealed class SbLowerTissue
 		zoneMid = MidKnot(thigh);
 		butt.Mobility = 50f;
 		butt.Aniso = 0f;
-		float num = Clamp(butt.Amount, 0f, 5f) * AmountStandard;
-		thigh.Amount = Clamp(thigh.Amount, 0f, 5f) * AmountStandard;
+		float num = AmountOf(butt.Amount);
+		thigh.Amount = AmountOf(thigh.Amount);
 		if (driveArr == null)
 		{
 			driveArr = new float[N];
@@ -2582,7 +3319,7 @@ internal sealed class SbLowerTissue
 			float num59 = (float)Math.Pow(2.0, (50f - num39) / 50f * DirectionRange);
 			float num60 = (float)Math.Pow(2.0, (50f - num40) / 50f * DirectionRange);
 			float num61 = (float)Math.Pow(2.0, (0.45f - num41) * 2.2f);
-			float num62 = BraceMax * (float)Math.Pow(Clamp(v2, 0f, 100f) / 100f, BraceExp);
+			float num62 = Math.Min(BraceKMax, BraceMax * (float)Math.Pow(Clamp(v2, 0f, 100f) / 100f, BraceExp));
 			float num63 = (float)Math.Pow(num48, MapRoom);
 			float num64 = (float)Math.Pow(num48, 0f - MapCouple);
 			float num65 = (float)Math.Pow(2.0, num51 * CoupleRange * CoupleMuscle);
@@ -2726,16 +3463,23 @@ internal sealed class SbLowerTissue
 				}
 				float taut = Taut;
 				float num117 = array15[num84];
-				uLim[num85] = num115 * num72 / (TautBase + TautSlope * taut) * num117;
-				largeRef[num85] = num115 * num72 * LargeRefScale * num117;
+				axial[num85] = AxialProfile(num85);
+				float across = AcrossProfile(num85, axial[num85]);
+				alongShare[num85] = ((across > 1E-06f) ? Math.Min(1f, axial[num85] / across) : 1f);
+				float roomScale = RoomScale(num85);
+				uLim[num85] = num115 * num72 / (TautBase + TautSlope * taut) * num117 * roomScale;
+				largeRef[num85] = num115 * num72 * LargeRefScale * num117 * roomScale;
 				largeInvRef2[num85] = 1f / (largeRef[num85] * largeRef[num85] + 1E-12f);
+				float swingRef = LargeSwingRoom * uLim[num85];
+				largeSwingInv2[num85] = 1f / (swingRef * swingRef + 1E-12f);
 				largeGain[num85] = taut * LargeDampGain * 2f * num87;
 				largeC[num85] = largeGain[num85] * num90 / (num87 * num87);
+				wallC[num85] = WallZeta * 2f * (float)Math.Sqrt(Math.Max(0f, num90 * num89));
+				wallGain[num85] = ((num89 > 0f) ? (wallC[num85] / num89) : 0f);
 				braceK[num85] = num62;
-				riseStop[num85] = RiseStop * (RiseStopLoose + (1f - RiseStopLoose) * taut);
 				preload[num85] = Math.Min(PreloadMax, PreloadPerGravity * num42 * (float)Math.Pow(Math.Min(1f, num86), PreloadHangExp));
 				relaxShare[num85] = RelaxMax * Clamp(v4, 0f, 100f) / 100f;
-				cap[num85] = Thickness[num85] * (flag2 ? CapMuscle : CapFat) * Smooth(0.03f, CapMobility, num86) * num74 * (float)Math.Pow(num117, CapShareExp);
+				cap[num85] = Math.Min(CapOfLength * Length, Thickness[num85] * (flag2 ? CapMuscle : CapFat) * Smooth(0.03f, CapMobility, num86) * num74 * (float)Math.Pow(num117, CapShareExp) * roomScale);
 				float num118 = num73;
 				float num119 = num75;
 				float num120 = num83;
@@ -2750,16 +3494,17 @@ internal sealed class SbLowerTissue
 				float num124 = (enabled2 ? (1f - num123) : 0f);
 				float num125 = (enabled ? num123 : 0f);
 				driveArr[num85] = num124 + num125;
-				gainArr[num85] = num118 * num82 * num124 + num119 * num82 * num125;
+				float fade = axial[num85];
+				gainArr[num85] = (num118 * num82 * num124 + num119 * num82 * num125) * across;
 				// The thigh's own share of the node (none on the butt, the calf
 				// and the arms) takes the thigh's push by direction.
 				float thighShare = (!ArmMode && Segment == 0) ? Clamp(1f - num123, 0f, 1f) : 0f;
 				pushDir[num85 * 3] = 1f + (ThighPushLateral - 1f) * thighShare;
 				pushDir[num85 * 3 + 1] = 1f;
 				pushDir[num85 * 3 + 2] = 1f + (ThighPushForward - 1f) * thighShare;
-				thighOwn[num85] = thighShare;
-				impactArr[num85] = num43;
-				gravityArr[num85] = num42 * num82 * (num124 + num125);
+				limbFlesh[num85] = (Segment == SbGame.BellySegment) ? 0f : ((!ArmMode && Segment == 0) ? thighShare : 1f);
+				impactArr[num85] = num43 * fade;
+				gravityArr[num85] = num42 * num82 * (num124 + num125) * fade;
 				float num126 = (flag2 ? num65 : num66) * (flag2 ? 1f : num67);
 				float num127 = num126 * num64;
 				if (num64 < 1f && num127 < CoupleFloor)
@@ -2825,9 +3570,112 @@ internal sealed class SbLowerTissue
 			gainArr[num137] = num138 - num139;
 			gainLP[num137] = num139 * lpComp[num137];
 		}
-		skinLimitScale = (float)Math.Pow(Math.Max(1f, num135), SkinFollowsAmount);
+		skinLimitScale = SkinFollow(num135);
+		skinLimitScaleButt = SkinFollow(enabled ? num : 0f);
+		skinInScale = (float)Math.Pow(Math.Max(1f, skinLimitScale), SkinInFollow);
+		skinInScaleButt = (float)Math.Pow(Math.Max(1f, skinLimitScaleButt), SkinInFollow);
+		if (hexSoft == null || hexSoft.Length != hexRest.Length)
+		{
+			hexSoft = new float[hexRest.Length];
+		}
+		for (int hs = 0; hs < hexSoft.Length; hs++)
+		{
+			hexSoft[hs] = VolumeSoftAt(hs);
+		}
 		materialVersion++;
 		PrepareCompliance();
+	}
+
+	/// <summary>The calf and the arms: the flesh stands at both joints and
+	/// moves fully from this share of the segment's length in.</summary>
+	internal static float JointFade = 0.3f;
+
+
+	/// <summary>The thigh's room (uLim), its large-motion reference and its
+	/// ceiling (cap), x this, by the node's thigh share. Measured on a
+	/// 0.67 m/s drop with a dead stop: with the room x1 at the standard
+	/// (amount already at its clamp of 5) the thigh's skin peaks at 2.9 mm,
+	/// the lattice at 4.2 - the thigh hardly shows at 100 % and the strength
+	/// slider can add nothing. The push itself is several times what the room takes,
+	/// so only the room grows the motion.</summary>
+	internal static float ThighRoom = 2f;
+
+	/// <summary>The butt's room x this, by the node's butt share.</summary>
+	internal static float ButtRoom = 1.3f;
+
+	/// <summary>The calves' and the arms' room x this.</summary>
+	internal static float LimbRoom = 1.3f;
+
+	private float RoomScale(int i)
+	{
+		if (ArmMode || Segment != 0)
+		{
+			return LimbRoom;
+		}
+		float b = Clamp(ButtOwner[i], 0f, 1f);
+		return 1f + (ThighRoom - 1f) * (1f - b) + (ButtRoom - 1f) * b;
+	}
+
+	/// <summary>Where along the limb a node or a hex sits, 0 at the first
+	/// ring, 1 at the last.</summary>
+	private float Along(float sCoord)
+	{
+		float s0 = SectionS[0];
+		float s1 = SectionS[J - 1];
+		return (sCoord - s0) / Math.Max(0.0001f, s1 - s0);
+	}
+
+	/// <summary>
+	/// The push of the body's motion along the limb, 0..1: on the thigh full
+	/// down to DriveFadeStart and smoothstep to nothing at the knee; on the
+	/// calf and the arms nothing at either joint and full from JointFade
+	/// in. A push flat along the limb, while the room falls towards the
+	/// joint, would push the flesh above the knee as hard as the middle into
+	/// a fraction of the room.
+	/// </summary>
+	private float AxialProfile(int i)
+	{
+		float t = Along(SCoord[i]);
+		if (!ArmMode && Segment == 0)
+		{
+			return 1f - Smooth(DriveFadeStart, 1f, t);
+		}
+		return Smooth(0f, JointFade, t) * (1f - Smooth(1f - JointFade, 1f, t));
+	}
+
+	/// <summary>The push of the body's motion across the limb, 0..1: on the
+	/// thigh it fades towards the knee as the flesh's room does
+	/// (ThighFade); on the calf, the arms and the belly it is the push along
+	/// the limb (AxialProfile, passed in).</summary>
+	private float AcrossProfile(int i, float along)
+	{
+		if (!ArmMode && Segment == 0)
+		{
+			return ThighFade(SCoord[i]);
+		}
+		return along;
+	}
+
+	/// <summary>The thigh's mobility along it, 1 down to ThighFadeStart,
+	/// smoothstep to 0 at ThighFadeEnd (s 0 = hip, 1 = knee).</summary>
+	private static float ThighFade(float s)
+	{
+		return 1f - Smooth(ThighFadeStart, Math.Max(ThighFadeStart + 0.05f, ThighFadeEnd), s);
+	}
+
+	/// <summary>Volume compliance factor of a hex: 1 in the limb's middle,
+	/// JointVolumeSoft at the joint ring (the thigh at the knee; the calf
+	/// and the arms at both ends).</summary>
+	private float VolumeSoftAt(int h)
+	{
+		int section = (h / A) % (J - 1);
+		float t = Along(0.5f * (SectionS[section] + SectionS[section + 1]));
+		float g = Smooth(VolumeSoftFrom, 1f, t);
+		if (ArmMode || Segment != 0)
+		{
+			g = Math.Max(g, Smooth(VolumeSoftFrom, 1f, 1f - t));
+		}
+		return 1f + (JointVolumeSoft - 1f) * g;
 	}
 
 	private void ChainStiffness(int k, float wMus, float wFat, float depth, float[] carried, float[] kBand, float[] share)
@@ -2961,6 +3809,10 @@ internal sealed class SbLowerTissue
 	/// <summary>Outer-layer nodes pushed by a contact last frame.</summary>
 	internal int ContactNodes;
 
+	/// <summary>The deepest skin vertex in a body last contact frame (world,
+	/// faded as the push) - the Debug log's contact line.</summary>
+	internal float LastDeepest;
+
 	private SbV3[] cPush;
 
 	private SbV3[] cNrm;
@@ -2969,10 +3821,299 @@ internal sealed class SbLowerTissue
 
 	private float[] cW;
 
+	/// <summary>Per contacted node: its skin's full depth in the body along
+	/// the push, weighted as cW (world, lattice units) - the whole dent
+	/// asked for, not this frame's step - the bend's demand.</summary>
+	private SbV3[] cDeep;
+
+	/// <summary>Per contacted node: how much of its touch is a hand's - its
+	/// skin's contact fade (Contact > Passes through at) where a hand presses
+	/// it, weighted as cW - and that hand's speed, weighted the same (GripTake:
+	/// a hand drags the skin along, as on the breasts; a thigh, a body or a
+	/// chair under it does not).</summary>
+	private float[] cHand;
+
+	private SbV3[] cHandVel;
+
+	/// <summary>The frame time this contact frame runs with (ContactBegin).</summary>
+	private float cDt;
+
 	/// <summary>
-	/// Contact. Tested on the SKIN, not on the lattice nodes: on calves and
-	/// arms the outer layer sits 1-2 cm under the skin, so a node-based test
-	/// would fire only once a body was already deep inside.
+	/// The bend (Contact > Moves as a whole): the flesh as a whole gives way around a
+	/// touch, as a breast bends away from an arm. Each driven node's mark
+	/// (BendMark) is the contacted nodes' full dent - the mean over those
+	/// within Bend reach, scaled by how near the nearest of them is and by
+	/// how much of the reach the touch covers (a palm bends the whole reach,
+	/// a fingertip a part of it) - less Bulge times the same over twice the
+	/// reach beyond the touch, so the flesh pressed in comes up around it.
+	/// Pressed in, the bend follows the mark at Follows a hand's rate; otherwise it
+	/// goes back through a spring (Spring back, Bounce: BendStep). It is laid
+	/// on the skin past the lattice's
+	/// room and the skin's ceiling, as the imprint is. The lattice's own push
+	/// and its springs never see it; the contact is measured on the bent
+	/// skin (DentOf), so the bend keeps in front of the body as a breast's
+	/// surface does. Bind space per node, like U.
+	/// </summary>
+	private SbV3[] bendU;
+
+	private SbV3[] bendV;
+
+	/// <summary>The way each node was last pressed (unit, bind space): past
+	/// its rest on the other side, its swing out is capped (BendOverM).</summary>
+	private SbV3[] bendDir;
+
+	/// <summary>How far the flesh may swing out past its rest, the other way
+	/// from the press, once a body lets it go (world, m): the bend
+	/// (BendStep) and the skin's imprint (ImprintOverM,
+	/// SbLowerTissueVolume.ImprintToBind). A spring let go from a deep press
+	/// swings out a fifth to a half of it; flesh held by its skin does not
+	/// bulge out that far, and a thigh let go from 8 cm would throw its skin
+	/// 3 cm out.</summary>
+	internal const float BendOverM = 0.012f;
+
+	internal const float ImprintOverM = 0.006f;
+
+	private SbV3[] bendMark;
+
+	/// <summary>The last mark a touch left on each driven node, and how
+	/// long (s) it still holds (BendStep).</summary>
+	private SbV3[] bendHeld;
+
+	private float[] bendHoldT;
+
+	/// <summary>How long a touch's bend mark holds once the touch is gone
+	/// (s): longer than the frames the skin, carried out of the body by its
+	/// own bend, feels nothing.</summary>
+	internal static float BendHoldS = 0.1f;
+
+	/// <summary>How much faster the flesh's way back runs d out of its rest
+	/// (world length, SbUnits): √(1 + (d / BackStiffenM)²) times its
+	/// spring's own pace - flesh stiffens as it is pressed, so a deep dent
+	/// snaps most of the way back and its last centimetre settles at
+	/// Contact > Spring back's own pace with Bounce's wobble, not the whole
+	/// dent at one pace. The bend (BendStep) and the skin's imprint
+	/// (SbLowerTissueVolume.ImprintToBind).</summary>
+	internal static float BackPace(float d)
+	{
+		float x = d / (BackStiffenM * SbUnits.U);
+		return (float)Math.Sqrt(1f + x * x);
+	}
+
+	/// <summary>The furthest out a spring of base rate w (rad/s) can swing
+	/// from d at speed sp, its stiffening (BackPace) and damping included:
+	/// the energy it has, ½ sp², lifts it at most sp / w past d.</summary>
+	internal static float BackReach(float d, float sp, float w)
+	{
+		return d + ((w > 1E-06f) ? (sp / w) : 0f);
+	}
+
+	/// <summary>The substeps of a frame t of the way-back spring (w, its
+	/// furthest reach in world units): w x BackPace x the step at most 0.4,
+	/// stable and the same at any frame rate; at most MaxBackSteps.</summary>
+	internal static int BackSteps(float w, float reach, float t)
+	{
+		float n = w * BackPace(reach) * t / 0.4f;
+		if (!(n < (float)MaxBackSteps))
+		{
+			return MaxBackSteps;
+		}
+		return Math.Max(1, (int)Math.Ceiling(n));
+	}
+
+	internal const int MaxBackSteps = 256;
+
+	internal static float BackStiffenM = 0.02f;
+
+	private bool[] bendDriven;
+
+	private int[] bendList;
+
+	private int bendCount;
+
+	private bool bendAny;
+
+	/// <summary>The nodes a contact asked to move this frame (ContactEnd), the
+	/// blur's sources: the mark loops them, not every driven node.</summary>
+	private int[] bendTouch;
+
+	private int bendTouchCount;
+
+	/// <summary>Per contacted node, this frame: its dent (DentOf), the blur's
+	/// source.</summary>
+	private SbV3[] bendDent;
+
+	/// <summary>Per driven node: the blur's weight over every driven node
+	/// within Bend reach (bendDisc) and within twice it (bendDisc2) - the
+	/// weight a touch covering the whole reach would have, the coverage's
+	/// yardstick. Built once for a reach, in the lattice's pose then.</summary>
+	private float[] bendDisc;
+
+	private float[] bendDisc2;
+
+	private float bendDiscReach = -1f;
+
+	/// <summary>Per skin vertex: the bend laid on the skin this frame
+	/// (ComputeSkin), lattice units; stale while SkinBendOn is false. The
+	/// volume reads what of the skin is the bend's from it (BoneGuard).</summary>
+	internal SbV3[] SkinBend;
+
+	internal bool SkinBendOn;
+
+	/// <summary>Per node: how much a touch drives it - 1 while a contact
+	/// asks it to move, half one edge on (the flesh it carries in with it),
+	/// fading over TouchHoldTau once let go.</summary>
+	private float[] touchNode;
+
+	/// <summary>Per skin vertex: its nodes' touch (ComputeSkin); stale while
+	/// SkinTouchOn is false. The butt's Pressed in keeps to the rest.</summary>
+	internal float[] SkinTouch;
+
+	internal bool SkinTouchOn;
+
+	internal const float TouchHoldTau = 0.25f;
+
+	/// <summary>Per skin vertex: the share of a contact it takes (the
+	/// volume's SoftGate: butt and thighs by their own switches), or null
+	/// for all of it.</summary>
+	internal float[] ContactGate;
+
+	/// <summary>How fast a pressed bend follows its mark, a second, at
+	/// Contact > Follows a hand x1, and the most of the way it goes in one frame.
+	/// Below 1: two bends pressed against each other (two characters' butts
+	/// or thighs, each drawn dented to the other) meet at their surfaces
+	/// instead of taking the whole overlap in turn, frame by frame.</summary>
+	internal static float BendFollowRate = 40f;
+
+	internal const float BendFollowMax = 0.8f;
+
+	/// <summary>The fastest a pressed bend follows its mark, a second: the
+	/// rate that goes BendFollowMax of the way in one frame at 60 frames a
+	/// second (60 x ln 5). A faster setting met that share of a frame at
+	/// 60 and would pass it above 60, where a frame is shorter: the bend
+	/// would follow a hand faster at a high frame rate than at 60.</summary>
+	internal const float BendRateMax = 96.57f;
+
+	/// <summary>Bone guard's shares (x Contact > Bone guard): what a touch
+	/// may not press in of the flesh over the bone (1 - GuardIn x guard is
+	/// what it may), and how far it may drag the flesh aside or the bend
+	/// carry it (GuardSide / guard of that depth). BendCap and
+	/// SbLowerTissueVolume.BoneGuard.</summary>
+	internal static float GuardIn = 0.45f;
+
+	internal static float GuardSide = 0.6f;
+
+	/// <summary>Contact > Passes through at on the butt, thighs and belly:
+	/// x the Contact page's own (SbMain.ContactDeepM) - the push's and the
+	/// imprint's fade and the bend's dent cap (LowerDeepM).</summary>
+	internal static float LowerDeepScale = 1f;
+
+	internal static float LowerDeepM => SbMain.ContactDeepM * LowerDeepScale;
+
+	/// <summary>The least share of its own depth a skin vertex under a steep
+	/// face of a body goes in by along its normal: 1 / this x the depth at
+	/// most (SbLowerTissueVolume.ImprintSurface).</summary>
+	internal const float ImprintSteepMin = 0.5f;
+
+	/// <summary>How much further than its own depth a skin vertex under a
+	/// steep face goes in at most (world, m): the rim of a dent clears the
+	/// face's slope, a deep press is not doubled - neighbours under the
+	/// palm's flat and under a finger's side would land 4 cm apart.</summary>
+	internal const float ImprintSteepMoreM = 0.006f;
+
+	/// <summary>How much deeper than its neighbour across an edge a skin
+	/// vertex's imprint may be, x the edge's length
+	/// (SbLowerTissueVolume.ImprintEdges): the dent's walls no steeper than
+	/// this, so a vertex the body missed under a deep press is carried down
+	/// with the rest instead of standing up out of the dent as a shard.</summary>
+	internal const float ImprintSlope = 1.5f;
+
+	/// <summary>The skin's edges inside this zone, row to row (FoldGuard's;
+	/// B -1 = the other end is outside the zone), and the rows welded on
+	/// a seam.</summary>
+	internal int[] FoldA => foldA;
+
+	internal int[] FoldB => foldB;
+
+	internal int[] WeldA => weldA;
+
+	internal int[] WeldB => weldB;
+
+	/// <summary>A bend or a grip still shows: the lattice must not sleep
+	/// (asleep it would freeze on the skin).</summary>
+	internal bool BendActive => bendAny || gripAny;
+
+	/// <summary>Touch, per zone - each character's Butt, Thighs and Belly
+	/// page (SbGroupSettings.ContactYield and ContactPar), set by the volume
+	/// before each solve (SbLowerTissueVolume.TouchFromSettings). A node takes
+	/// the butt's by its ButtOwner share, the rest the thighs' (Zone).
+	/// TouchBend: Moves away, x the bend's amount (SbMain.MovesAway);
+	/// TouchBulge: Bulge, x the bend's bulge; Grip, GripReleaseMs: the skin a
+	/// moving hand drags along (GripTake, GripMark, GripStep).</summary>
+	internal float TouchBendButt = 1f;
+
+	internal float TouchBendThigh = 1f;
+
+	internal float TouchBulgeButt = 1f;
+
+	internal float TouchBulgeThigh = 1f;
+
+	internal float GripButt = 1f;
+
+	internal float GripThigh = 1f;
+
+	internal float GripReleaseButtMs = 120f;
+
+	internal float GripReleaseThighMs = 120f;
+
+	/// <summary>The most skin a hand drags along (m), as the breast's
+	/// (SbContactParams.GripMaxMm 40).</summary>
+	internal const float GripMaxM = 0.04f;
+
+	/// <summary>How far around a held node the skin goes along with it (m),
+	/// as the breast's grip spreads (SbContactParams.GripSpreadMm 50).</summary>
+	internal const float GripReachM = 0.05f;
+
+	/// <summary>A body faster than this (m/s) over the skin is a jump, not a
+	/// drag (SbContactSoft.GripMaxSpeed).</summary>
+	internal const float GripMaxSpeedM = 1.2f;
+
+	/// <summary>Grip, per node: the hold gathered (world), the frame's mark
+	/// and the grip shown (bind, as bendU).</summary>
+	private SbV3[] gripAcc;
+
+	private SbV3[] gripMark;
+
+	private SbV3[] gripU;
+
+	private int[] gripTouch;
+
+	/// <summary>Per driven node: a held node is within GripReachM of it this
+	/// frame (GripMark), so it follows its mark rather than letting go.</summary>
+	private bool[] gripIn;
+
+	private bool gripMarked;
+
+	private bool gripAny;
+
+	/// <summary>Contact > Bulge x a part's Touch > Bulge as the share of the
+	/// pressed-in flesh that comes up round a touch: one to one up to about
+	/// 1, then on softly towards 2 (x / (1 + (x/2)^4)^(1/4)) - every value of
+	/// both sliders adds (the standard 0.3 x 1 gives 0.3).</summary>
+	private static float BulgeShare(float x)
+	{
+		if (!(x > 0f))
+		{
+			return 0f;
+		}
+		float h = x * 0.5f;
+		float h2 = h * h;
+		return x / (float)Math.Sqrt(Math.Sqrt(1.0 + h2 * h2));
+	}
+
+	/// <summary>
+	/// Contact. Tested on the SKIN, not on the lattice nodes: the outer
+	/// layer of nodes sits under the skin, so a node-based test would fire
+	/// only once a body was already deep inside.
 	/// Every skin vertex inside a capsule of a touching body (the character's
 	/// own hands, forearms and feet, every part of the other characters) asks to
 	/// be pushed out; each lattice node driving it moves by the weighted mean of
@@ -2984,18 +4125,11 @@ internal sealed class SbLowerTissue
 	/// </summary>
 	internal void ApplyContact(SbCapsuleSnapshot caps, int bits, float dt, float units, float deepM, Vector3[] skinPos, Vector3[] skinDisp)
 	{
-		ContactNodes = 0;
+		ContactNone();
 		int num = SkinVertex.Length;
-		if (caps == null || caps.Count == 0 || fwd == null || velFiltered == null || !(dt > 0f) || skinPos == null || skinDisp == null || skinPos.Length < num || skinDisp.Length < num)
+		if (caps == null || caps.Count == 0 || !ContactBegin(dt, units, skinPos, skinDisp))
 		{
 			return;
-		}
-		if (cPush == null || cPush.Length != N)
-		{
-			cPush = new SbV3[N];
-			cNrm = new SbV3[N];
-			cVel = new SbV3[N];
-			cW = new float[N];
 		}
 		float num2 = float.MaxValue;
 		float num3 = float.MaxValue;
@@ -3020,14 +4154,9 @@ internal sealed class SbLowerTissue
 		num5 += num8;
 		num6 += num8;
 		num7 += num8;
-		// Contact > Give way: the catch-up rate (18/s) and the step per
-		// frame (1 cm) both scale with it.
-		float giveWay = SbMain.ContactGiveWay;
-		float num9 = 1f - (float)Math.Exp((0f - dt) * 18f * giveWay);
-		float num10 = 0.01f * units * giveWay;
-		float numCap = 2f * units;
 		float num11 = deepM * units;
-		bool flag = false;
+		// Contact > Starts at is in every capsule's radius (SbChara.AddSources).
+		float startM = SbMain.ContactStartM * units;
 		for (int j = 0; j < caps.Count; j++)
 		{
 			if ((caps.Mask[j] & bits) == 0)
@@ -3064,93 +4193,1367 @@ internal sealed class SbLowerTissue
 				}
 				float num19 = (float)Math.Sqrt(num18);
 				float num20 = num12 - num19;
-				// Buried deep passes through - faded, not switched, so a body
-				// sinking in does not flick between pushed and free.
-				float numFade = ((num20 <= num11 * 0.7f) ? 1f : ((num20 >= num11 * 1.3f) ? 0f : (1f - (num20 - num11 * 0.7f) / (num11 * 0.6f))));
+				float numFade = ContactFade(num20 - startM, num11);
 				if (numFade <= 0f)
 				{
 					continue;
 				}
 				SbV3 sbV = new SbV3(num15 / num19, num16 / num19, num17 / num19);
-				float num21 = Math.Min(num20 * num9, num10) * numFade;
-				float num22 = SkinScale[k];
-				num22 = ((num22 < 0.3f) ? 0.3f : ((num22 > 3f) ? 3f : num22));
-				SbV3 sbV2 = sbV * (num21 / num22);
 				Vector3 vector8 = caps.V0[j] + (caps.V1[j] - caps.V0[j]) * num14;
-				float numV = vector8.magnitude;
-				if (numV > numCap)
+				ContactAt(k, sbV, num20, new SbV3(vector8.x, vector8.y, vector8.z), numFade, caps.IsHand[j] ? 1f : 0f);
+			}
+		}
+		ContactEnd();
+	}
+
+	/// <summary>How far inside a touching body's own surface the skin is
+	/// still found by the nearest-surface search, metres, where no body held
+	/// it the frame before (a held vertex is followed as deep as the push
+	/// reaches: ApplyContactSurface). Deeper lies hidden inside that body.
+	/// A hand is thinner than twice this, so every point of skin a palm
+	/// covers is found (past the hand's middle through its back, then
+	/// measured from the palm: SbSurfaceSet.ClosestFacing), and the search
+	/// around each vertex stays short.</summary>
+	internal static float SurfaceReachM = 0.03f;
+
+	/// <summary>How much deeper than a body held a skin vertex the last frame
+	/// it is looked for this one: reach (SurfaceReachM, units) every 60th of
+	/// a second of dt, at most twice reach: six times it (10 fps) would reach
+	/// as far as the far side of another character's thigh.</summary>
+	internal static float HeldMore(float reach, float dt)
+	{
+		return reach * Math.Min(2f, Math.Max(1f, Math.Min(Math.Max(dt, 0f), SbClock.Longest) * 60f));
+	}
+
+	private float cRate;
+
+	private float cStep;
+
+	private float cVelCap;
+
+	private bool cAny;
+
+	/// <summary>The contact planes of this frame: for each pressed node, its
+	/// index, the push's direction in the node's own frame and how far along
+	/// it the node must stand (where the push left it). Step holds the nodes
+	/// there through its passes. Left to the passes alone, every pushed node
+	/// was pulled back toward its rest within the frame and pushed out again
+	/// the next: a tremble of up to a centimetre at the frame rate under a
+	/// resting hand, and no dent deeper than one push.</summary>
+	private int[] cIdx;
+
+	private SbV3[] cPlaneN;
+
+	private float[] cPlaneD;
+
+	private int cCount;
+
+	/// <summary>The touches at rest of this frame (RestAt), per node: the
+	/// weight of its skin standing clear of a body within reach, that body's
+	/// surface normal and the room between them (both weighted sums), whether
+	/// any was met, and how many nodes got a plane from one (ContactEnd).</summary>
+	private float[] rW;
+
+	private SbV3[] rN;
+
+	private float[] rGap;
+
+	/// <summary>The least room of a node's skin at rest on a body this frame
+	/// (RestAt), over the vertices that carry RestMinWeight of their weight on
+	/// it or more (RestRoom).</summary>
+	private float[] rMin;
+
+	private const float RestMinWeight = 0.05f;
+
+	private bool rAny;
+
+	private int cRestNodes;
+
+	/// <summary>A body pushes this zone's flesh or stands on it at rest:
+	/// its contact planes hold (Step).</summary>
+	internal bool Held => ContactNodes > 0 || cRestNodes > 0;
+
+	/// <summary>The touches at rest folded into two numbers: the weight of
+	/// the skin standing on bodies and its mean room (world) - this frame's
+	/// (ContactEnd) and the ones RestMoved last kept.</summary>
+	private float cRestWeight;
+
+	private float cRestRoom;
+
+	private float restWeightAt;
+
+	private float restRoomAt;
+
+	/// <summary>No contact this frame: no node is pushed or held.</summary>
+	internal void ContactNone()
+	{
+		ContactNodes = 0;
+		cRestNodes = 0;
+		cRestWeight = 0f;
+		cRestRoom = 0f;
+	}
+
+	/// <summary>The bodies this zone's flesh stands on at rest moved: more
+	/// or less of the skin rests on them (by a hundredth) or its mean room
+	/// changed (by 0.05 mm) - since the last frame while the zone is awake,
+	/// since it fell asleep while it sleeps, so a body drawing back however
+	/// slowly wakes it. Bodies standing still by the flesh keep nothing
+	/// awake. Called once a frame.</summary>
+	internal bool RestMoved(float units)
+	{
+		bool moved = Math.Abs(cRestWeight - restWeightAt) > 0.01f * Math.Max(cRestWeight, restWeightAt) + 1E-06f || Math.Abs(cRestRoom - restRoomAt) > 5E-05f * units;
+		if (moved || !Asleep)
+		{
+			restWeightAt = cRestWeight;
+			restRoomAt = cRestRoom;
+		}
+		return moved;
+	}
+
+	/// <summary>The arrays and rates of a contact frame. Contact > Follows a hand:
+	/// the catch-up rate (18/s) and the step per frame (1 cm) both scale
+	/// with it.</summary>
+	private bool ContactBegin(float dt, float units, Vector3[] skinPos, Vector3[] skinDisp)
+	{
+		int num = SkinVertex.Length;
+		if (fwd == null || velFiltered == null || !(dt > 0f) || skinPos == null || skinDisp == null || skinPos.Length < num || skinDisp.Length < num)
+		{
+			return false;
+		}
+		if (cPush == null || cPush.Length != N)
+		{
+			cPush = new SbV3[N];
+			cNrm = new SbV3[N];
+			cVel = new SbV3[N];
+			cW = new float[N];
+			cDeep = new SbV3[N];
+			cHand = new float[N];
+			cHandVel = new SbV3[N];
+			cIdx = new int[N];
+			cPlaneN = new SbV3[N];
+			cPlaneD = new float[N];
+			rW = new float[N];
+			rN = new SbV3[N];
+			rGap = new float[N];
+			rMin = new float[N];
+		}
+		if (touchNode == null || touchNode.Length != N)
+		{
+			touchNode = new float[N];
+		}
+		cCount = 0;
+		cDt = dt;
+		float giveWay = SbMain.ContactGiveWay;
+		cRate = 1f - (float)Math.Exp((0f - dt) * 18f * giveWay);
+		// At most 1 cm every 60th of a second (x Follows a hand), at any frame rate.
+		cStep = 0.01f * units * giveWay * Math.Min(SbClock.Longest, Math.Max(0f, dt)) * 60f;
+		cVelCap = 2f * units;
+		cAny = false;
+		rAny = false;
+		cRestNodes = 0;
+		cRestWeight = 0f;
+		cRestRoom = 0f;
+		LastDeepest = 0f;
+		return true;
+	}
+
+	/// <summary>Buried deep passes through - faded, not switched, so a body
+	/// sinking in does not flick between pushed and free: full up to 0.7 of
+	/// Contact > Passes through at, gone at 1.3. depth is the body's own,
+	/// under its drawn surface: Contact > Starts at moves where the flesh
+	/// starts to give way, not how deep a body passes through.</summary>
+	private static float ContactFade(float depth, float deep)
+	{
+		return (depth <= deep * 0.7f) ? 1f : ((depth >= deep * 1.3f) ? 0f : (1f - (depth - deep * 0.7f) / (deep * 0.6f)));
+	}
+
+	/// <summary>Skin vertex k is buried depth deep in a body whose surface
+	/// there faces n and moves at bodyVel (hand: 1 where that body is a hand):
+	/// what it asks of its nodes.</summary>
+	private void ContactAt(int k, SbV3 n, float depth, SbV3 bodyVel, float fade, float hand)
+	{
+		float[] gate = ContactGate;
+		if (gate != null && k < gate.Length)
+		{
+			fade *= gate[k];
+			if (fade <= 0f)
+			{
+				return;
+			}
+		}
+		float num = Math.Min(depth * cRate, cStep) * fade;
+		if (depth * fade > LastDeepest)
+		{
+			LastDeepest = depth * fade;
+		}
+		float num2 = SkinScale[k];
+		num2 = ((num2 < 0.3f) ? 0.3f : ((num2 > 3f) ? 3f : num2));
+		SbV3 sbV = n * (num / num2);
+		float num3 = (float)Math.Sqrt(bodyVel.Sqr);
+		if (num3 > cVelCap)
+		{
+			bodyVel = bodyVel * (cVelCap / num3);
+		}
+		bodyVel = bodyVel * fade;
+		int l = SkinStart[k];
+		for (int num4 = SkinStart[k + 1]; l < num4; l++)
+		{
+			int num5 = SkinNode[l];
+			if (Pinned[num5])
+			{
+				continue;
+			}
+			float num6 = SkinWeight[l];
+			if (!(num6 <= 0f))
+			{
+				if (!cAny)
 				{
-					vector8 *= numCap / numV;
+					cAny = true;
+					Array.Clear(cPush, 0, N);
+					Array.Clear(cNrm, 0, N);
+					Array.Clear(cVel, 0, N);
+					Array.Clear(cW, 0, N);
+					Array.Clear(cDeep, 0, N);
+					Array.Clear(cHand, 0, N);
+					Array.Clear(cHandVel, 0, N);
 				}
-				vector8 *= numFade;
-				SbV3 sbV3 = new SbV3(vector8.x, vector8.y, vector8.z);
-				int l = SkinStart[k];
-				for (int num23 = SkinStart[k + 1]; l < num23; l++)
+				cPush[num5] = cPush[num5] + sbV * num6;
+				cNrm[num5] = cNrm[num5] + n * num6;
+				cVel[num5] = cVel[num5] + bodyVel * num6;
+				cW[num5] += num6;
+				cDeep[num5] = cDeep[num5] + n * (depth * fade * num6);
+				if (hand > 0f)
 				{
-					int num24 = SkinNode[l];
-					if (Pinned[num24])
-					{
-						continue;
-					}
-					float num25 = SkinWeight[l];
-					if (!(num25 <= 0f))
-					{
-						if (!flag)
-						{
-							flag = true;
-							Array.Clear(cPush, 0, N);
-							Array.Clear(cNrm, 0, N);
-							Array.Clear(cVel, 0, N);
-							Array.Clear(cW, 0, N);
-						}
-						cPush[num24] = cPush[num24] + sbV2 * num25;
-						cNrm[num24] = cNrm[num24] + sbV * num25;
-						cVel[num24] = cVel[num24] + sbV3 * num25;
-						cW[num24] += num25;
-					}
+					cHand[num5] += hand * fade * num6;
+					cHandVel[num5] = cHandVel[num5] + bodyVel * (hand * num6);
 				}
 			}
 		}
-		if (!flag)
+	}
+
+	/// <summary>Skin vertex k stands clear of a body by room (world), the
+	/// body's surface there facing n: a touch at rest. Its nodes get no
+	/// push; they may come back toward the body by that room and no further
+	/// (ContactEnd's plane), and the bend keeps what it holds of the dent
+	/// (DentOf). Without it the flesh a push or the bend carried clear of
+	/// the body would feel nothing the next frame, spring back into the
+	/// body and be pushed out again: flesh trembling under a hand at
+	/// rest.</summary>
+	private void RestAt(int k, SbV3 n, float room)
+	{
+		float[] gate = ContactGate;
+		if (gate != null && k < gate.Length && gate[k] <= 0f)
 		{
 			return;
 		}
+		int l = SkinStart[k];
+		for (int num = SkinStart[k + 1]; l < num; l++)
+		{
+			int num2 = SkinNode[l];
+			float num3 = SkinWeight[l];
+			if (Pinned[num2] || num3 <= 0f)
+			{
+				continue;
+			}
+			if (!rAny)
+			{
+				rAny = true;
+				Array.Clear(rW, 0, N);
+				Array.Clear(rN, 0, N);
+				Array.Clear(rGap, 0, N);
+				for (int q = 0; q < N; q++)
+				{
+					rMin[q] = float.MaxValue;
+				}
+			}
+			rW[num2] += num3;
+			rN[num2] = rN[num2] + n * num3;
+			rGap[num2] += room * num3;
+			if (num3 >= RestMinWeight && room < rMin[num2])
+			{
+				rMin[num2] = room;
+			}
+		}
+	}
+
+	/// <summary>The room node m has to come back toward a body it rests on
+	/// (RestAt; rW[m] above 0): the least room of the skin it carries, not
+	/// the mean. Under a fingertip or a hand's edge the nearest vertex stands
+	/// at the body while the mean is millimetres: by the mean the node comes
+	/// back until that vertex is inside the body, is pushed out and comes
+	/// back again, and the flesh around a still finger pulses.</summary>
+	private float RestRoom(int m)
+	{
+		float mean = rGap[m] / rW[m];
+		float least = rMin[m];
+		return (least < mean) ? least : mean;
+	}
+
+	/// <summary>Contact against the touching bodies' own surfaces - the
+	/// triangles of the hands, the arms, another character (SbSurfaceSet) -
+	/// in place of their bone capsules: a palm presses as a palm, fingers as
+	/// fingers. A skin vertex within SurfaceReachM of a surface and inside
+	/// it asks to be pushed out along the surface's normal; the push and the
+	/// catch-up are those of ApplyContact. Only a surface facing the skin
+	/// (skinNormal, the vertex's own, outward) counts: the far side of a
+	/// finger or a thigh is nearer to a vertex past its middle, and a push
+	/// toward it would send the skin out of the body's back, flipping sides
+	/// frame by frame. hint keeps each vertex's last triangle; held keeps
+	/// how deep a body held each vertex inside it (0: none; null: none
+	/// kept). A held vertex is looked for that deep and SurfaceReachM more
+	/// every 60th of a second, at most twice it (HeldMore: a press going
+	/// 1.8 m/s deeper is kept down to 30 fps), up to as deep as the push
+	/// reaches (1.3x Passes through at): the lattice and the bend give way
+	/// less than a pressing hand goes in, and skin left more than
+	/// SurfaceReachM behind it would be lost - pushed by nothing, the flesh
+	/// springs back and the hand sinks through. Any other vertex, the facing
+	/// side included, within SurfaceReachM only: a body that never pressed
+	/// it from outside - another character standing in this one - has its
+	/// far side, the other side of a thigh or of an arm, facing the skin a
+	/// hand's breadth away, and measured from there the skin was pulled
+	/// through its own leg.
+	/// Plain arrays only: this runs on the solver's worker threads.</summary>
+	internal void ApplyContactSurface(SbSurfaceSet surface, int[] hint, SbV3[] skinNormal, float dt, float units, float deepM, Vector3[] skinPos, Vector3[] skinDisp, float[] held = null)
+	{
+		ContactNone();
+		int num = SkinVertex.Length;
+		if (surface == null || surface.TriangleCount == 0 || hint == null || hint.Length < num || skinNormal == null || skinNormal.Length < num)
+		{
+			// Nothing to touch this frame: nothing held either - a depth kept
+			// from an earlier touch would reach for a body long gone.
+			if (held != null && dt > 0f)
+			{
+				Array.Clear(held, 0, held.Length);
+			}
+			return;
+		}
+		if (!ContactBegin(dt, units, skinPos, skinDisp))
+		{
+			return;
+		}
+		// The skin's thickness off the surface (Contact > Starts at moves the
+		// surface itself: SbSurfaceSet.Skin).
+		float num2 = 0.0015f * units;
+		float num3 = SurfaceReachM * units;
+		float num4 = deepM * units;
+		float far = 1.3f * num4 + Math.Max(0f, SbMain.ContactStartM * units);
+		float heldMore = HeldMore(num3, dt);
+		if (held != null && held.Length < num)
+		{
+			held = null;
+		}
+		SbV3 lo = surface.Lo - new SbV3(num3, num3, num3);
+		SbV3 hi = surface.Hi + new SbV3(num3, num3, num3);
+		for (int k = 0; k < num; k++)
+		{
+			float heldDepth = (held != null) ? held[k] : 0f;
+			bool hold = heldDepth > 0f;
+			if (hold)
+			{
+				held[k] = 0f;
+			}
+			Vector3 vector = skinPos[k] + skinDisp[k];
+			if (!hold && (vector.x < lo.x || vector.x > hi.x || vector.y < lo.y || vector.y > hi.y || vector.z < lo.z || vector.z > hi.z))
+			{
+				continue;
+			}
+			SbV3 sbV = new SbV3(vector.x, vector.y, vector.z);
+			float reach = hold ? Math.Min(far, heldDepth + heldMore) : num3;
+			if (!surface.Closest(sbV, reach, hint[k], out var gap, out var _, out var normal, out var tri))
+			{
+				continue;
+			}
+			hint[k] = tri;
+			float num5 = num2 - gap;
+			if (num5 <= 0f)
+			{
+				// Clear of the body, within reach of it and facing it: a touch
+				// at rest.
+				if (skinNormal[k].Sqr > 0f && FacesSkin(normal, skinNormal[k]))
+				{
+					RestAt(k, normal, 0f - num5);
+				}
+				continue;
+			}
+			// Buried past the middle of a hand or a finger, the nearest surface
+			// is its back, running with the skin: the skin is measured from the
+			// side it faces, the palm it went in through, and pushed back out
+			// of that - not let go, which leaves the flesh springing back
+			// through the hand.
+			if (!FacesSkin(normal, skinNormal[k]) && (!surface.ClosestFacing(sbV, reach, skinNormal[k], out gap, out var _, out normal, out tri) || (num5 = num2 - gap) <= 0f))
+			{
+				continue;
+			}
+			float num6 = ContactFade(num5 - surface.StartAt(tri), num4);
+			if (!(num6 <= 0f))
+			{
+				if (held != null)
+				{
+					held[k] = num5;
+				}
+				ContactAt(k, normal, num5, surface.VelocityOf(tri), num6, surface.THand[tri] ? 1f : 0f);
+			}
+		}
+		ContactEnd();
+	}
+
+	/// <summary>A surface facing the skin vertex, or across it (the side of a
+	/// finger): not the far side of the body, whose normal runs with the
+	/// skin's own. An unknown skin normal (zero) accepts all.</summary>
+	internal static bool FacesSkin(SbV3 surfaceNormal, SbV3 skinNormal)
+	{
+		return skinNormal.Sqr <= 0f || SbV3.Dot(surfaceNormal, skinNormal) < 0.2f;
+	}
+
+	/// <summary>Every node its skin asked to move: the weighted mean of the
+	/// asks, and the pressing body's speed along the push.</summary>
+	private void ContactEnd()
+	{
+		if (!cAny && !rAny)
+		{
+			return;
+		}
+		// One kind of touch only: the other's sums are another frame's.
+		if (!cAny)
+		{
+			Array.Clear(cPush, 0, N);
+			Array.Clear(cNrm, 0, N);
+			Array.Clear(cVel, 0, N);
+			Array.Clear(cW, 0, N);
+			Array.Clear(cDeep, 0, N);
+			Array.Clear(cHand, 0, N);
+			Array.Clear(cHandVel, 0, N);
+		}
+		if (!rAny)
+		{
+			Array.Clear(rW, 0, N);
+		}
 		int num26 = 0;
+		int rest = 0;
+		// The share of the pressing body's speed taken on: half every 60th of
+		// a second, compounded over the frames in between at any frame rate.
+		float matchShare = 1f - (float)Math.Pow(0.5, Math.Max(0f, cDt) * 60f);
 		for (int m = 0; m < N; m++)
 		{
 			float num27 = cW[m];
-			if (!(num27 <= 0f))
+			if (num27 <= 0f)
+			{
+				// A touch at rest: the node may come back toward the body by the
+				// room left between them, no further (RestAt).
+				float rw = rW[m];
+				SbV3 rn = rN[m];
+				float rl = (float)Math.Sqrt(rn.Sqr);
+				if (rw > 0f && rl > 1E-06f)
+				{
+					SbV3 ln = Mul(m * 9, rn / rl);
+					float ll = (float)Math.Sqrt(ln.Sqr);
+					if (ll > 1E-06f)
+					{
+						ln = ln / ll;
+						cIdx[cCount] = m;
+						cPlaneN[cCount] = ln;
+						float held = SbV3.Dot(U[m], ln) - ll * RestRoom(m);
+						cPlaneD[cCount] = held;
+						cCount++;
+						rest++;
+						// Held: the plane stands between the node and its rest,
+						// so the dent is the body's as under a push (touchNode),
+						// whole from 2 mm of it. Left unmarked, a still hand's
+						// dent loses its touch over TouchHoldTau: the butt's
+						// inward cut (ButtInwardLess) and the knee come back
+						// under the hand until the skin is pushed again.
+						float heldT = held / (ll * 0.002f * SbUnits.U);
+						if (heldT > touchNode[m])
+						{
+							touchNode[m] = Math.Min(1f, heldT);
+						}
+					}
+				}
+			}
+			else
 			{
 				int num28 = m * 9;
+				touchNode[m] = 1f;
 				SbV3 v = cPush[m] / num27;
+				// The push stops at the node's room (uLim, the knee): held past it
+				// by the push, the node's axis spring and its edges turn stiff, the
+				// passes fight the plane below and the lattice around rings for as
+				// long as the body stays. A node its neighbours' edges carried past
+				// the room is left where they put it, the push only stops adding:
+				// pulled back to the room here, an inner node (a few millimetres of
+				// room under a dented outer layer) would be carried out again by
+				// the passes every substep, a sawtooth under a resting hand. The skin's
+				// imprint carries the rest of the dent (ImprintSurface, Imprint).
+				float num35 = Math.Max(uLim[m], (float)Math.Sqrt(U[m].Sqr));
 				U[m] = U[m] + Mul(num28, v);
+				float num36 = (float)Math.Sqrt(U[m].Sqr);
+				if (num35 > 1E-07f && num36 > num35)
+				{
+					U[m] = U[m] * (num35 / num36);
+				}
 				SbV3 sbV4 = cNrm[m];
 				float num29 = (float)Math.Sqrt(sbV4.Sqr);
 				if (num29 > 1E-06f)
 				{
 					sbV4 = sbV4 / num29;
+					SbV3 sbV7 = Mul(num28, sbV4);
+					float num34 = (float)Math.Sqrt(sbV7.Sqr);
+					if (num34 > 1E-06f)
+					{
+						sbV7 = sbV7 / num34;
+						cIdx[cCount] = m;
+						cPlaneN[cCount] = sbV7;
+						cPlaneD[cCount] = SbV3.Dot(U[m], sbV7);
+						cCount++;
+					}
 					SbV3 sbV5 = cVel[m] / num27;
 					SbV3 sbV6 = Velocity[m];
-					float num30 = velFiltered[m].x + fwd[num28] * sbV6.x + fwd[num28 + 1] * sbV6.y + fwd[num28 + 2] * sbV6.z;
-					float num31 = velFiltered[m].y + fwd[num28 + 3] * sbV6.x + fwd[num28 + 4] * sbV6.y + fwd[num28 + 5] * sbV6.z;
-					float num32 = velFiltered[m].z + fwd[num28 + 6] * sbV6.x + fwd[num28 + 7] * sbV6.y + fwd[num28 + 8] * sbV6.z;
+					// The node's own speed by the pose's frame difference
+					// (velPose), as the body's is taken and as the grip reads it
+					// (GripTake): the smoothed one is a frame behind, and a hand
+					// that moves with the hips in a thrust would read as coming
+					// at the flesh on every stroke.
+					float num30 = velPose[m].x + fwd[num28] * sbV6.x + fwd[num28 + 1] * sbV6.y + fwd[num28 + 2] * sbV6.z;
+					float num31 = velPose[m].y + fwd[num28 + 3] * sbV6.x + fwd[num28 + 4] * sbV6.y + fwd[num28 + 5] * sbV6.z;
+					float num32 = velPose[m].z + fwd[num28 + 6] * sbV6.x + fwd[num28 + 7] * sbV6.y + fwd[num28 + 8] * sbV6.z;
 					float num33 = (num30 - sbV5.x) * sbV4.x + (num31 - sbV5.y) * sbV4.y + (num32 - sbV5.z) * sbV4.z;
 					if (num33 < 0f)
 					{
-						// Half of the pressing body's speed: the collider speeds
-						// are frame differences of animated bones and noisy -
-						// taken in full they made the flesh twitch on contact.
-						Velocity[m] = Velocity[m] + Mul(num28, sbV4 * (0f - num33) * 0.5f);
+						// Part of the pressing body's speed (matchShare): the
+						// collider speeds are frame differences of animated bones
+						// and noisy - taken in full they make the flesh twitch on
+						// contact.
+						Velocity[m] = Velocity[m] + Mul(num28, sbV4 * (0f - num33) * matchShare);
 					}
 				}
 				num26++;
 			}
 		}
+		for (int e = 0; e < edgeA.Length; e++)
+		{
+			int a = edgeA[e];
+			int b = edgeB[e];
+			if (cW[a] > 0f && touchNode[b] < 0.5f)
+			{
+				touchNode[b] = 0.5f;
+			}
+			else if (cW[b] > 0f && touchNode[a] < 0.5f)
+			{
+				touchNode[a] = 0.5f;
+			}
+		}
 		ContactNodes = num26;
+		cRestNodes = rest;
+		double restW = 0.0;
+		double restRoom = 0.0;
+		if (rAny)
+		{
+			for (int r = 0; r < N; r++)
+			{
+				restW += (double)rW[r];
+				restRoom += (double)rGap[r];
+			}
+		}
+		cRestWeight = (float)restW;
+		cRestRoom = (restW > 0.0) ? ((float)(restRoom / restW)) : 0f;
+		GripTake();
+		BendMark();
+		GripMark();
+	}
+
+	/// <summary>The bend's mark from this frame's contact (ContactEnd), per
+	/// driven node: the contacted nodes' full dent within Contact > Moves as a whole
+	/// reach (the mean, weights (1 - r²/R²)²), times the nearest one's weight
+	/// and the touch's coverage of the reach, less Bulge times the same over
+	/// twice the reach beyond the touch; Bend scales it, a contacted node's
+	/// own never past its own dent (its skin would go through the body).
+	/// A contacted node's dent is where the body is: its bend now (in the
+	/// world) and what of the body is still inside the skin, measured on the
+	/// bent skin - so the flesh keeps in front of a body pressing deeper, as
+	/// a breast does, up to Contact > Passes through at (bendDent).
+	/// Plain arrays only: worker threads.</summary>
+	private void BendMark()
+	{
+		float amount = SbMain.BendAmount;
+		if (amount <= 0f || worldNow == null || linear == null || cW == null || cDeep == null)
+		{
+			return;
+		}
+		EnsureBendLists();
+		float units = SbUnits.U;
+		float r1 = Math.Max(0.01f, SbMain.BendReachM) * units;
+		float r2 = r1 * 2f;
+		float r1sq = r1 * r1;
+		float r2sq = r2 * r2;
+		float inv1 = 1f / r1sq;
+		float inv2 = 1f / r2sq;
+		if (bendDiscReach != r1 || bendDisc == null || bendDisc.Length != N)
+		{
+			BendDiscs(r1, r2);
+		}
+		if (bendDent == null || bendDent.Length != N)
+		{
+			bendDent = new SbV3[N];
+		}
+		float deepCap = LowerDeepM * units;
+		bendTouchCount = 0;
+		for (int a = 0; a < bendCount; a++)
+		{
+			int p = bendList[a];
+			if (cW[p] > 0f)
+			{
+				if (cDeep[p].Sqr > 0f)
+				{
+					bendDent[p] = DentOf(p, deepCap);
+					bendTouch[bendTouchCount++] = p;
+				}
+			}
+			else if (rW[p] > 0f)
+			{
+				// At rest on a body: a touch as long as the bend holds more
+				// than the room between them (DentOf).
+				SbV3 d = DentOf(p, deepCap);
+				if (d.Sqr > 0f)
+				{
+					bendDent[p] = d;
+					bendTouch[bendTouchCount++] = p;
+				}
+			}
+		}
+		if (bendTouchCount == 0)
+		{
+			return;
+		}
+		float bulge = SbMain.BendBulge;
+		// A touch of this radius (and up) bends the whole reach.
+		float full = 0.03f * units;
+		for (int a = 0; a < bendCount; a++)
+		{
+			int q = bendList[a];
+			if (Pinned[q] || invMass[q] == 0f)
+			{
+				bendMark[q] = default(SbV3);
+				continue;
+			}
+			SbV3 pq = worldNow[q];
+			SbV3 s1 = default(SbV3);
+			SbV3 s2 = default(SbV3);
+			float w1 = 0f;
+			float w2 = 0f;
+			float near1 = 0f;
+			float near2 = 0f;
+			for (int b = 0; b < bendTouchCount; b++)
+			{
+				int p = bendTouch[b];
+				float e2 = (worldNow[p] - pq).Sqr;
+				if (e2 >= r2sq)
+				{
+					continue;
+				}
+				float x2 = 1f - e2 * inv2;
+				float k2 = x2 * x2;
+				SbV3 dem = bendDent[p];
+				w2 += k2;
+				s2 += dem * k2;
+				if (k2 > near2)
+				{
+					near2 = k2;
+				}
+				if (e2 < r1sq)
+				{
+					float x1 = 1f - e2 * inv1;
+					float k1 = x1 * x1;
+					w1 += k1;
+					s1 += dem * k1;
+					if (k1 > near1)
+					{
+						near1 = k1;
+					}
+				}
+			}
+			if (w2 <= 1E-06f)
+			{
+				continue;
+			}
+			SbV3 markW = default(SbV3);
+			if (w1 > 1E-06f)
+			{
+				float disc = bendDisc[q];
+				float cover = (disc > 1E-06f) ? Math.Min(1f, r1 * (float)Math.Sqrt(w1 / disc) / full) : 1f;
+				markW = s1 * (near1 * cover / w1);
+			}
+			// Touch > Bulge and Moves away of this node's zone, on top.
+			float bulgeQ = BulgeShare(bulge * Zone(q, TouchBulgeButt, TouchBulgeThigh));
+			if (bulgeQ > 0f && near2 > near1)
+			{
+				float disc2 = bendDisc2[q];
+				float cover2 = (disc2 > 1E-06f) ? Math.Min(1f, r2 * (float)Math.Sqrt(w2 / disc2) / full) : 1f;
+				markW = markW - s2 * (bulgeQ * 0.5f * (near2 - near1) * cover2 / w2);
+			}
+			markW = markW * (amount * Zone(q, TouchBendButt, TouchBendThigh) * BendSide(q, (w1 > 1E-06f) ? s1 : s2));
+			if (cW[q] > 0f || rW[q] > 0f)
+			{
+				float own = DentOf(q, deepCap).Sqr;
+				float got = markW.Sqr;
+				if ((cW[q] > 0f || own > 0f) && got > own && got > 1E-18f)
+				{
+					markW = markW * (float)Math.Sqrt(own / got);
+				}
+			}
+			// A node by the bone takes no more of a neighbour's dent than its
+			// own flesh allows (BendCap).
+			float capQ = BendCap(q);
+			float m2 = markW.Sqr;
+			if (m2 > capQ * capQ && m2 > 1E-18f)
+			{
+				markW = markW * (capQ / (float)Math.Sqrt(m2));
+			}
+			bendMark[q] = Mul(q * 9, markW);
+		}
+		bendAny = true;
+	}
+
+	/// <summary>The bend's driven nodes (every node a skin vertex hangs on)
+	/// and its state, built once (BendMark, GripMark).</summary>
+	private void EnsureBendLists()
+	{
+		if (bendU != null && bendU.Length == N)
+		{
+			return;
+		}
+		bendU = new SbV3[N];
+		bendV = new SbV3[N];
+		bendDir = new SbV3[N];
+		bendMark = new SbV3[N];
+		bendHeld = new SbV3[N];
+		bendHoldT = new float[N];
+		bendDriven = new bool[N];
+		for (int l = 0; l < SkinNode.Length; l++)
+		{
+			bendDriven[SkinNode[l]] = true;
+		}
+		bendList = new int[N];
+		bendTouch = new int[N];
+		bendCount = 0;
+		for (int i = 0; i < N; i++)
+		{
+			if (bendDriven[i])
+			{
+				bendList[bendCount++] = i;
+			}
+		}
+		bendDiscReach = -1f;
+	}
+
+	/// <summary>A per-zone value at node q: the butt's by its ButtOwner
+	/// share, the rest the thighs' (a lattice of one zone has both alike).</summary>
+	private float Zone(int q, float butt, float thigh)
+	{
+		float b = ButtOwner[q];
+		b = (b < 0f) ? 0f : ((b > 1f) ? 1f : b);
+		return thigh + (butt - thigh) * b;
+	}
+
+	/// <summary>How much of node q's grip stays over dt without a hold:
+	/// Touch > Grip lets go of its zone.</summary>
+	private float GripKeep(int q, float dt)
+	{
+		float ms = Zone(q, GripReleaseButtMs, GripReleaseThighMs);
+		return (ms > 0f) ? (float)Math.Exp((0f - dt) * 1000f / ms) : 0f;
+	}
+
+	/// <summary>Grip, its hold (ContactEnd, before the bend's mark): each
+	/// node a hand presses gathers the hand's motion along the skin
+	/// against the node's own (the drawn pose, unfiltered as the body's is,
+	/// and the lattice), by its share
+	/// of a hold - Touch > Grip times the hand's share of its touch and the
+	/// contact's fade, at most 1 - as the breast's grip does (SbContactSoft.GripStep): held in full it keeps what
+	/// it has, held less it lets go at Grip lets go's rate, and so does a node
+	/// no longer touched. Along the skin only, at most GripMaxM; a body faster
+	/// than GripMaxSpeedM over the skin is a jump, not a drag. World.
+	/// Plain arrays only: worker threads.</summary>
+	private void GripTake()
+	{
+		if (fwd == null || velPose == null || cHand == null || !(cDt > 0f))
+		{
+			return;
+		}
+		if (GripButt <= 0f && GripThigh <= 0f && !gripAny)
+		{
+			return;
+		}
+		if (gripAcc == null || gripAcc.Length != N)
+		{
+			gripAcc = new SbV3[N];
+			gripMark = new SbV3[N];
+			gripU = new SbV3[N];
+			gripTouch = new int[N];
+			gripIn = new bool[N];
+			gripMarked = false;
+		}
+		float dt = cDt;
+		float units = SbUnits.U;
+		float max = GripMaxM * units;
+		float jump = GripMaxSpeedM * units * dt;
+		float jump2 = jump * jump;
+		for (int m = 0; m < N; m++)
+		{
+			SbV3 a = gripAcc[m];
+			float w = cW[m];
+			float keep = GripKeep(m, dt);
+			float g = Zone(m, GripButt, GripThigh);
+			SbV3 n = cNrm[m];
+			float nl = (float)Math.Sqrt(n.Sqr);
+			float f = cHand[m];
+			if (w > 0f && g > 0f && f > 1E-06f && nl > 1E-06f && !Pinned[m])
+			{
+				n = n / nl;
+				float hold = Math.Min(1f, g * Math.Min(1f, f / w));
+				int o = m * 9;
+				SbV3 vel = Velocity[m];
+				SbV3 own = new SbV3(velPose[m].x + fwd[o] * vel.x + fwd[o + 1] * vel.y + fwd[o + 2] * vel.z, velPose[m].y + fwd[o + 3] * vel.x + fwd[o + 4] * vel.y + fwd[o + 5] * vel.z, velPose[m].z + fwd[o + 6] * vel.x + fwd[o + 7] * vel.y + fwd[o + 8] * vel.z);
+				SbV3 d = (cHandVel[m] / f - own) * dt;
+				d = d - n * SbV3.Dot(d, n);
+				if (d.Sqr <= jump2)
+				{
+					a = a + d * hold;
+				}
+				a = a * (keep + (1f - keep) * hold);
+				a = a - n * SbV3.Dot(a, n);
+			}
+			else
+			{
+				a = a * keep;
+			}
+			float l = (float)Math.Sqrt(a.Sqr);
+			if (l > max)
+			{
+				a = a * (max / l);
+			}
+			else if (l < 1E-06f * units)
+			{
+				a = default(SbV3);
+			}
+			gripAcc[m] = a;
+		}
+	}
+
+	/// <summary>Grip, its mark (ContactEnd, after the bend's): every driven
+	/// node within GripReachM of a held one takes the held nodes' grip there
+	/// - their mean, weights (1 - r²/R²)², times the nearest one's weight - so
+	/// the skin around a hand goes along with it and fades out over the
+	/// reach, as the breast's grip spreads (GripSpreadMm). Into the node's
+	/// bind frame (Mul). Plain arrays only: worker threads.</summary>
+	private void GripMark()
+	{
+		if (gripAcc == null || worldNow == null || linear == null || cW == null)
+		{
+			return;
+		}
+		EnsureBendLists();
+		int count = 0;
+		for (int a = 0; a < bendCount; a++)
+		{
+			int p = bendList[a];
+			if (cW[p] > 0f && gripAcc[p].Sqr > 0f)
+			{
+				gripTouch[count++] = p;
+			}
+		}
+		if (count == 0 && !gripAny)
+		{
+			return;
+		}
+		float r = GripReachM * SbUnits.U;
+		float rsq = r * r;
+		float inv = 1f / rsq;
+		for (int a = 0; a < bendCount; a++)
+		{
+			int q = bendList[a];
+			gripIn[q] = false;
+			if (Pinned[q] || invMass[q] == 0f || count == 0)
+			{
+				gripMark[q] = default(SbV3);
+				continue;
+			}
+			SbV3 pq = worldNow[q];
+			SbV3 sum = default(SbV3);
+			float w = 0f;
+			float near = 0f;
+			for (int b = 0; b < count; b++)
+			{
+				int p = gripTouch[b];
+				float e2 = (worldNow[p] - pq).Sqr;
+				if (e2 >= rsq)
+				{
+					continue;
+				}
+				float x = 1f - e2 * inv;
+				float k = x * x;
+				w += k;
+				sum += gripAcc[p] * k;
+				if (k > near)
+				{
+					near = k;
+				}
+			}
+			gripIn[q] = w > 1E-06f;
+			gripMark[q] = gripIn[q] ? Mul(q * 9, sum * (near / w)) : default(SbV3);
+		}
+		gripMarked = true;
+		gripAny = true;
+	}
+
+	/// <summary>Grip, a frame on (ComputeSkin, with the bend): a driven node
+	/// a held one marked this frame follows its mark at Contact > Follows a hand's
+	/// rate, as a pressed-in bend does; any other lets go at its zone's Grip
+	/// lets go, and on a frame without a touch so does the hold gathered
+	/// (GripTake lets it go on a touch's frames). True while a grip still
+	/// shows.</summary>
+	private bool GripStep(float dt)
+	{
+		if (gripU == null || !gripAny)
+		{
+			return false;
+		}
+		float t = Math.Min(Math.Max(dt, 0f), SbClock.Longest);
+		float follow = Math.Min(BendFollowMax, 1f - (float)Math.Exp((0f - t) * Math.Min(BendFollowRate * SbMain.ContactGiveWay, BendRateMax)));
+		float big = 0f;
+		for (int a = 0; a < bendCount; a++)
+		{
+			int q = bendList[a];
+			SbV3 u = gripU[q];
+			if (gripMarked && gripIn[q])
+			{
+				u = u + (gripMark[q] - u) * follow;
+			}
+			else
+			{
+				float keep = GripKeep(q, t);
+				u = u * keep;
+				if (!gripMarked)
+				{
+					gripAcc[q] = gripAcc[q] * keep;
+				}
+			}
+			gripU[q] = u;
+			big = Math.Max(big, u.Sqr);
+		}
+		gripMarked = false;
+		float tiny = 0.0002f * SbUnits.U;
+		if (big < tiny * tiny)
+		{
+			Array.Clear(gripU, 0, N);
+			Array.Clear(gripAcc, 0, N);
+			gripAny = false;
+			return false;
+		}
+		return true;
+	}
+
+	/// <summary>Contacted node p's dent, world: its bend now and the body
+	/// still inside its skin (the bent skin's own measure) - or, where the
+	/// skin stands clear of the body at rest, less the room between them -
+	/// at most cap and at most what Bone guard leaves it (BendCap). The sum
+	/// is the body's depth in the flesh as it would stand unbent, whichever
+	/// side of the body's surface the bent skin is on: it does not change as
+	/// the bend carries the skin out of the body.</summary>
+	private SbV3 DentOf(int p, float cap)
+	{
+		cap = Math.Min(cap, BendCap(p));
+		SbV3 d;
+		if (cW[p] > 0f)
+		{
+			d = cDeep[p] / cW[p] + BendWorld(p);
+		}
+		else
+		{
+			// At rest on the body (RestAt): the bend now, less the room left
+			// between the skin and the body; none once the body is further off
+			// than the bend reaches.
+			SbV3 n = rN[p];
+			float l = (float)Math.Sqrt(n.Sqr);
+			if (!(rW[p] > 0f) || l < 1E-06f)
+			{
+				return default(SbV3);
+			}
+			n = n / l;
+			d = BendWorld(p) - n * RestRoom(p);
+			if (!(SbV3.Dot(d, n) > 0f))
+			{
+				return default(SbV3);
+			}
+		}
+		float m2 = d.Sqr;
+		if (m2 > cap * cap && m2 > 1E-20f)
+		{
+			d = d * (cap / (float)Math.Sqrt(m2));
+		}
+		return d;
+	}
+
+	/// <summary>Node q's bend now, in the world: its spring's state through
+	/// the inverse of the node's world-to-lattice map (Mul).</summary>
+	private SbV3 BendWorld(int q)
+	{
+		if (bendU == null)
+		{
+			return default(SbV3);
+		}
+		return ToWorld(q, bendU[q]);
+	}
+
+	/// <summary>Each driven node's way to the bone under it at rest
+	/// (lattice: to the nearest point of Hip-Knee, the thigh bone or the
+	/// spine under the belly), built once (BendCap).</summary>
+	private SbV3[] bendBone;
+
+	/// <summary>How far node q's bend may carry the flesh, world: the share
+	/// of its depth over the bone Contact > Bone guard leaves a touch - the
+	/// drawn skin's own limits (SbLowerTissueVolume.BoneGuard), (1 - 0.45g)
+	/// in and 0.6/g across or out, the smaller - with no limit at guard 0.
+	/// With the guard on the drawn skin alone the bend would be free: while a
+	/// body stays deeper than the flesh may go (another character standing
+	/// in this one, a thick object) the bend would grow up to Passes through
+	/// at, and the next contact, measured on the bent skin past the bone,
+	/// would lose the body and find it again frame after frame: flesh
+	/// shaking without end, a leg looking broken, skin torn between
+	/// nodes.</summary>
+	private float BendCap(int q)
+	{
+		float g = SbMain.BoneGuard;
+		if (!(g > 0f) || linear == null)
+		{
+			return float.MaxValue;
+		}
+		BendBones();
+		float share = Math.Min(1f - GuardIn * g, GuardSide / g);
+		return share * (float)Math.Sqrt(ToWorld(q, bendBone[q]).Sqr);
+	}
+
+	private void BendBones()
+	{
+		if (bendBone != null && bendBone.Length == N)
+		{
+			return;
+		}
+		bendBone = new SbV3[N];
+		SbV3 ab = Knee - Hip;
+		float l2 = ab.Sqr;
+		for (int i = 0; i < N; i++)
+		{
+			float u = (l2 > 1E-12f) ? (SbV3.Dot(Rest[i] - Hip, ab) / l2) : 0f;
+			u = (u < 0f) ? 0f : ((u > 1f) ? 1f : u);
+			bendBone[i] = Hip + ab * u - Rest[i];
+		}
+	}
+
+	/// <summary>How much of a dent along dent (world) node q's bend takes,
+	/// 0..1: all of it where the dent runs toward the bone under the node
+	/// (the flesh between the touch and the bone), none where it runs away
+	/// from it (the flesh on the bone's other side), fading between a tenth
+	/// against and four tenths along. The bend's reach is a distance through
+	/// the limb: without this a press on one side of a thigh would carry the
+	/// flesh of its other side along, out of the leg.</summary>
+	private float BendSide(int q, SbV3 dent)
+	{
+		if (linear == null)
+		{
+			return 1f;
+		}
+		BendBones();
+		SbV3 b = ToWorld(q, bendBone[q]);
+		float l = (float)Math.Sqrt(b.Sqr * dent.Sqr);
+		if (l < 1E-12f)
+		{
+			return 1f;
+		}
+		float x = (SbV3.Dot(b, dent) / l + 0.1f) * 2f;
+		return (x <= 0f) ? 0f : ((x >= 1f) ? 1f : (x * x * (3f - 2f * x)));
+	}
+
+	/// <summary>A lattice vector u at node q in the world: through the
+	/// inverse of the node's world-to-lattice map (Mul).</summary>
+	private SbV3 ToWorld(int q, SbV3 u)
+	{
+		if (linear == null || u.Sqr <= 0f)
+		{
+			return default(SbV3);
+		}
+		int o = q * 9;
+		float a = linear[o];
+		float b = linear[o + 1];
+		float c = linear[o + 2];
+		float d = linear[o + 3];
+		float e = linear[o + 4];
+		float f = linear[o + 5];
+		float g = linear[o + 6];
+		float h = linear[o + 7];
+		float i = linear[o + 8];
+		float c00 = e * i - f * h;
+		float c01 = c * h - b * i;
+		float c02 = b * f - c * e;
+		float c10 = f * g - d * i;
+		float c11 = a * i - c * g;
+		float c12 = c * d - a * f;
+		float c20 = d * h - e * g;
+		float c21 = b * g - a * h;
+		float c22 = a * e - b * d;
+		float det = a * c00 + b * c10 + c * c20;
+		if (Math.Abs(det) < 1E-20f)
+		{
+			return default(SbV3);
+		}
+		float inv = 1f / det;
+		return new SbV3((c00 * u.x + c01 * u.y + c02 * u.z) * inv, (c10 * u.x + c11 * u.y + c12 * u.z) * inv, (c20 * u.x + c21 * u.y + c22 * u.z) * inv);
+	}
+
+	/// <summary>The blur's weight over every driven node within Bend reach
+	/// and within twice it, per driven node, in the lattice's pose now: what
+	/// a touch covering the whole reach would weigh (BendMark's coverage).</summary>
+	private void BendDiscs(float r1, float r2)
+	{
+		if (bendDisc == null || bendDisc.Length != N)
+		{
+			bendDisc = new float[N];
+			bendDisc2 = new float[N];
+		}
+		float r1sq = r1 * r1;
+		float r2sq = r2 * r2;
+		float inv1 = 1f / r1sq;
+		float inv2 = 1f / r2sq;
+		for (int a = 0; a < bendCount; a++)
+		{
+			int q = bendList[a];
+			SbV3 pq = worldNow[q];
+			float d1 = 0f;
+			float d2 = 0f;
+			for (int b = 0; b < bendCount; b++)
+			{
+				float e2 = (worldNow[bendList[b]] - pq).Sqr;
+				if (e2 >= r2sq)
+				{
+					continue;
+				}
+				float x2 = 1f - e2 * inv2;
+				d2 += x2 * x2;
+				if (e2 < r1sq)
+				{
+					float x1 = 1f - e2 * inv1;
+					d1 += x1 * x1;
+				}
+			}
+			bendDisc[q] = d1;
+			bendDisc2[q] = d2;
+		}
+		bendDiscReach = r1;
+	}
+
+	/// <summary>Each skin vertex's touch (SkinTouch: its nodes' weighted
+	/// touch), then the nodes' touch fades by TouchHoldTau - a node a contact
+	/// still drives is set back to 1 by the next ContactEnd.</summary>
+	private void TouchShare(float dt)
+	{
+		SkinTouchOn = false;
+		if (touchNode == null || touchNode.Length != N)
+		{
+			return;
+		}
+		bool any = false;
+		for (int m = 0; m < N; m++)
+		{
+			if (touchNode[m] > 0f)
+			{
+				any = true;
+				break;
+			}
+		}
+		if (!any)
+		{
+			return;
+		}
+		int num = SkinVertex.Length;
+		if (SkinTouch == null || SkinTouch.Length != num)
+		{
+			SkinTouch = new float[num];
+		}
+		for (int i = 0; i < num; i++)
+		{
+			float t = 0f;
+			float w = 0f;
+			for (int j = SkinStart[i]; j < SkinStart[i + 1]; j++)
+			{
+				t += touchNode[SkinNode[j]] * SkinWeight[j];
+				w += SkinWeight[j];
+			}
+			SkinTouch[i] = (w > 1E-06f) ? Math.Min(1f, t / w) : 0f;
+		}
+		SkinTouchOn = true;
+		float keep = (dt > 0f) ? (float)Math.Exp((0f - dt) / TouchHoldTau) : 1f;
+		for (int m = 0; m < N; m++)
+		{
+			float t = touchNode[m] * keep;
+			touchNode[m] = (t < 0.001f) ? 0f : t;
+		}
+	}
+
+	/// <summary>The bend, a frame on (ComputeSkin): each driven node toward
+	/// its mark - zero without a touch. Pressed in (the mark further along
+	/// itself than the bend: a body pushing the flesh in, or the flesh around
+	/// it coming up) the bend follows the mark at Contact > Follows a hand's rate
+	/// (BendFollowRate, at most BendFollowMax of the way in one frame): the body
+	/// holds the flesh, so the bend keeps up with a moving hand instead of
+	/// trailing it by a spring's lag. Otherwise it swings back toward its
+	/// rest on its own spring, as the whole breast does: SbMain.BendBackHz
+	/// and SbMain.BendBackZeta (Contact > Swings back at, Wobble after a
+	/// touch; standard 2.5 Hz and 0.25),
+	/// stiffer the further it is out (BackPace), with as many substeps as
+	/// keep it stable, past its rest no further out than BendOverM; a touch
+	/// still there holds it no further back than its mark, along the mark,
+	/// and the bend leaves with the touch as fast as the touch goes. A touch's mark holds BendHoldS once the touch is gone.
+	/// The marks are a frame's and are cleared here. True while a bend still
+	/// shows.</summary>
+	private bool BendStep(float dt)
+	{
+		if (bendU == null || !bendAny)
+		{
+			return false;
+		}
+		float amount = SbMain.BendAmount;
+		float t = Math.Min(Math.Max(dt, 0f), SbClock.Longest);
+		float follow = Math.Min(BendFollowMax, 1f - (float)Math.Exp((0f - t) * Math.Min(BendFollowRate * SbMain.ContactGiveWay, BendRateMax)));
+		float w = 2f * (float)Math.PI * SbMain.BendBackHz;
+		float zeta = SbMain.BendBackZeta;
+		float big = 0f;
+		for (int a = 0; a < bendCount; a++)
+		{
+			int q = bendList[a];
+			SbV3 mark = (amount > 0f) ? bendMark[q] : default(SbV3);
+			// The mark holds a moment once the touch is gone: without it the
+			// bend would carry the skin out of the body, the skin would feel
+			// nothing for a frame, the bend would spring back into the body and
+			// find it again - a flicker under a resting hand.
+			if (mark.Sqr > 0f)
+			{
+				bendHeld[q] = mark;
+				bendHoldT[q] = BendHoldS;
+			}
+			else if (amount > 0f && bendHoldT[q] > 0f)
+			{
+				mark = bendHeld[q];
+				bendHoldT[q] -= t;
+			}
+			SbV3 u = bendU[q];
+			SbV3 v = bendV[q];
+			if (mark.Sqr > 0f && SbV3.Dot(mark - u, mark) > 0f)
+			{
+				u = u + (mark - u) * follow;
+				v = default(SbV3);
+				bendDir[q] = mark / (float)Math.Sqrt(mark.Sqr);
+			}
+			else if (t > 0f)
+			{
+				float ml = (float)Math.Sqrt(mark.Sqr);
+				SbV3 mn = (ml > 1E-12f) ? (mark / ml) : default(SbV3);
+				float along0 = SbV3.Dot(u, mn);
+				// The bend's lattice length to the world's, this node (its map
+				// is the frame's): the stiffening is the flesh's, in metres.
+				float ul = (float)Math.Sqrt(u.Sqr);
+				float toWorld = (ul > 1E-12f) ? ((float)Math.Sqrt(BendWorld(q).Sqr) / ul) : 0f;
+				// As many substeps as keep the spring stable as far out as the
+				// swing can reach (BackReach): a bend crossing its rest fast
+				// swings out to where BackPace stiffens it within the frame.
+				int steps = BackSteps(w, BackReach(ul, (float)Math.Sqrt(v.Sqr), w) * toWorld, t);
+				float h = t / (float)steps;
+				bool onMark = false;
+				SbV3 dir = bendDir[q];
+				float over = (toWorld > 1E-12f) ? (BendOverM * SbUnits.U / toWorld) : 0f;
+				for (int s = 0; s < steps; s++)
+				{
+					float we = w * BackPace((float)Math.Sqrt(u.Sqr) * toWorld);
+					v = v + (u * (0f - we * we) - v * (2f * zeta * we)) * h;
+					u = u + v * h;
+					onMark = false;
+					if (ml > 1E-12f)
+					{
+						float al = SbV3.Dot(u, mn);
+						if (al < ml)
+						{
+							u = u + mn * (ml - al);
+							float va = SbV3.Dot(v, mn);
+							if (va < 0f)
+							{
+								v = v - mn * va;
+							}
+							onMark = true;
+						}
+					}
+					else if (over > 0f)
+					{
+						// Past the rest, the other way from the press: no further
+						// out than BendOverM, and no speed further out.
+						float back = -SbV3.Dot(u, dir);
+						if (back > over)
+						{
+							u = u + dir * (back - over);
+							float vb = -SbV3.Dot(v, dir);
+							if (vb > 0f)
+							{
+								v = v + dir * vb;
+							}
+						}
+					}
+				}
+				// On the mark at the frame's end: the bend leaves with the
+				// touch at its speed along the mark (as the imprint does).
+				if (onMark)
+				{
+					float markV = Math.Min(0f, (ml - along0) / t);
+					v = v + mn * (markV - SbV3.Dot(v, mn));
+				}
+			}
+			if (!(u.Sqr < 1E+30f) || !(v.Sqr < 1E+30f))
+			{
+				u = default(SbV3);
+				v = default(SbV3);
+			}
+			bendU[q] = u;
+			bendV[q] = v;
+			big = Math.Max(big, Math.Max(u.Sqr, v.Sqr * 0.01f));
+		}
+		Array.Clear(bendMark, 0, N);
+		float tiny = 0.0002f * SbUnits.U;
+		if (big < tiny * tiny)
+		{
+			Array.Clear(bendU, 0, N);
+			Array.Clear(bendV, 0, N);
+			Array.Clear(bendHoldT, 0, N);
+			bendAny = false;
+			return false;
+		}
+		return true;
+	}
+
+	/// <summary>The frame time the drive last stepped with (the self-test reads it).</summary>
+	internal float LastDt;
+
+	/// <summary>The largest node acceleration of the last drive, lattice units.</summary>
+	internal float MaxAccel()
+	{
+		float num = 0f;
+		if (accel != null)
+		{
+			for (int i = 0; i < accel.Length; i++)
+			{
+				num = Math.Max(num, accel[i].Sqr);
+			}
+		}
+		return (float)Math.Sqrt(num);
 	}
 
 	internal void PrepareFrame(float[] skin, SbV3 gravityWorld, float unitsPerMeter, float dt)
 	{
+		LastDt = dt;
 		if (fwd == null || fwd.Length != N * 9)
 		{
 			fwd = new float[N * 9];
@@ -3159,12 +5562,15 @@ internal sealed class SbLowerTissue
 		{
 			worldPrev = new SbV3[N];
 			velFiltered = new SbV3[N];
+			velPose = new SbV3[N];
 			accFiltered = new SbV3[N];
 			linear = new float[N * 9];
 			gravityDir = new SbV3[N];
 		}
 		bool flag = !history || !(dt > 0f) || dt > 0.25f;
-		float num = 0.25f * unitsPerMeter;
+		// A jump of the body: a node faster than 15 m/s over the frame (a
+		// speed, so a fast arm is no jump at any frame rate).
+		float num = 15f * unitsPerMeter * Math.Max(dt, 1E-06f);
 		float num2 = 0f;
 		if (worldNow == null)
 		{
@@ -3250,24 +5656,74 @@ internal sealed class SbLowerTissue
 		SbV3 sbV2 = ((num24 > 1E-06f) ? (gravityWorld * (num23 / num24)) : default(SbV3));
 		double num25 = 0.0;
 		int num26 = 0;
-		float num27 = (flag ? 1f : (1f - (float)Math.Exp((0f - dt) / 0.012f)));
-		float num28 = (flag ? 1f : (1f - (float)Math.Exp((0f - dt) / 0.02f)));
+		// The drive is the body's acceleration read off the skin matrices by
+		// finite differences, so it carries everything that is not smooth in
+		// them: an animation's keyframe kinks, a frame that ran long. It is
+		// smoothed over DriveTauV / DriveTauA, a 60 fps frame and a frame and
+		// a half, whatever the frame rate, so the flesh moves alike at 60 and
+		// 141 fps and in a recording at any rate (a recorder's frames are
+		// even, SbClock). Live below 60 fps the smoothing is at least
+		// DriveFramesV / DriveFramesA frames of the rate in use: uneven slow
+		// frames show the body's acceleration no finer than that, and raw at
+		// 25 fps the lattice shakes by a centimetre from one frame to the
+		// next.
+		bool evenFrames = SbClock.Capturing;
+		float tauV = (evenFrames ? DriveTauV : Math.Max(DriveTauV, DriveFramesV * dt));
+		float tauA = (evenFrames ? DriveTauA : Math.Max(DriveTauA, DriveFramesA * dt));
+		// The first frame after the history was dropped (a jump, a pause, a
+		// reset) takes the body's speed as it is: the body did not start from
+		// rest there, and a speed built up from zero would kick the flesh by
+		// the body's whole speed at every loop seam and every resume.
+		bool seed = driveSeed && !flag;
+		driveSeed = flag;
+		float num27 = (flag ? 1f : (1f - (float)Math.Exp((0f - dt) / tauV)));
+		float num28 = (flag ? 1f : (1f - (float)Math.Exp((0f - dt) / tauA)));
 		SbV3 sbV3 = GroundSupport(array, sbV2, num23, dt, flag, num27, num28);
-		for (int k = 0; k < N; k++)
+		// The middle layer has the outer layer's bones and weights (the
+		// constructor copies them) and its filter rate, so its transform and
+		// all that is read off it alone - the load, the gravity direction -
+		// and its filter coefficients are the outer node's, the one JA
+		// further out: copied instead of computed again. The outer layer goes
+		// first for it (layers 0, 2, 1); every node's own state is its own,
+		// and the outer layer's sums still run over it in ascending order.
+		bool midCopies = L == 3 && ML == 1;
+		if (midCopies && (lpExpCol == null || lpExpCol.Length != JA))
 		{
+			lpExpCol = new float[JA];
+			lpCosCol = new float[JA];
+			lpSinCol = new float[JA];
+		}
+		float rootZeta = (float)Math.Sqrt(1f - SmoothZeta * SmoothZeta);
+		for (int pass = 0; pass < N; pass++)
+		{
+			int k = pass;
+			if (midCopies && pass >= JA)
+			{
+				k = ((pass < 2 * JA) ? (pass + JA) : (pass - JA));
+			}
+			bool mid = midCopies && k < 2 * JA && k >= JA;
 			SbV3 v = default(SbV3);
 			if (!flag)
 			{
 				SbV3 sbV4 = (array[k] - worldPrev[k]) / dt;
-				SbV3 sbV5 = velFiltered[k] + (sbV4 - velFiltered[k]) * num27;
-				SbV3 sbV6 = (sbV5 - velFiltered[k]) / dt;
-				accFiltered[k] += (sbV6 - accFiltered[k]) * num28;
-				velFiltered[k] = sbV5;
+				velPose[k] = sbV4;
+				if (seed)
+				{
+					velFiltered[k] = sbV4;
+				}
+				else
+				{
+					SbV3 sbV5 = velFiltered[k] + (sbV4 - velFiltered[k]) * num27;
+					SbV3 sbV6 = (sbV5 - velFiltered[k]) / dt;
+					accFiltered[k] += (sbV6 - accFiltered[k]) * num28;
+					velFiltered[k] = sbV5;
+				}
 				v = accFiltered[k] + sbV3 + impactNow * impactArr[k];
 			}
 			else
 			{
 				velFiltered[k] = default(SbV3);
+				velPose[k] = default(SbV3);
 				accFiltered[k] = default(SbV3);
 			}
 			worldPrev[k] = array[k];
@@ -3284,15 +5740,39 @@ internal sealed class SbLowerTissue
 				{
 					float num30 = lpRate[k];
 					float num31 = SmoothZeta * num30;
-					float num32 = num30 * (float)Math.Sqrt(1f - SmoothZeta * SmoothZeta);
-					float num33 = (float)Math.Exp((0f - num31) * dt);
-					float num34 = (float)Math.Cos(num32 * dt);
-					float num35 = (float)Math.Sin(num32 * dt);
+					float num32 = num30 * rootZeta;
+					float num33, num34, num35;
+					if (mid)
+					{
+						int col = k - JA;
+						num33 = lpExpCol[col];
+						num34 = lpCosCol[col];
+						num35 = lpSinCol[col];
+					}
+					else
+					{
+						num33 = (float)Math.Exp((0f - num31) * dt);
+						num34 = (float)Math.Cos(num32 * dt);
+						num35 = (float)Math.Sin(num32 * dt);
+						if (midCopies && k >= 2 * JA)
+						{
+							int col = k - 2 * JA;
+							lpExpCol[col] = num33;
+							lpCosCol[col] = num34;
+							lpSinCol[col] = num35;
+						}
+					}
 					SbV3 sbV7 = accLP2[k] - accel[k];
 					SbV3 sbV8 = (accLP1[k] + sbV7 * num31) * (1f / num32);
 					accLP2[k] = accel[k] + (sbV7 * num34 + sbV8 * num35) * num33;
 					accLP1[k] = ((sbV7 * (0f - num31) + sbV8 * num32) * num34 + (sbV8 * (0f - num31) - sbV7 * num32) * num35) * num33;
 				}
+			}
+			if (mid)
+			{
+				load[k] = load[k + JA];
+				gravityDir[k] = gravityDir[k + JA];
+				continue;
 			}
 			SbV3 sbV9 = Mul(num29, sbV2);
 			float val = (float)Math.Pow(Math.Abs(1.0 / (double)(linear[num29] * (linear[num29 + 4] * linear[num29 + 8] - linear[num29 + 5] * linear[num29 + 7]) - linear[num29 + 1] * (linear[num29 + 3] * linear[num29 + 8] - linear[num29 + 5] * linear[num29 + 6]) + linear[num29 + 2] * (linear[num29 + 3] * linear[num29 + 7] - linear[num29 + 4] * linear[num29 + 6]))), 1.0 / 3.0);
@@ -3308,7 +5788,12 @@ internal sealed class SbLowerTissue
 		history = true;
 		if (flag)
 		{
-			Reset();
+			// A jump of the body (a timeline loop, a pose set, a hitch over
+			// 0.25 s): the flesh keeps its displacement - it is in the bone's
+			// own frame and still right - and only the motion history is
+			// dropped (above). A reset of the lattice would snap every part
+			// to its rest shape and re-sag it over ten frames at every loop.
+			Wake();
 		}
 		LastIntensity = ((num26 > 0) ? ((float)Math.Sqrt(num25 / (double)num26) / unitsPerMeter) : 0f);
 		UpdateActivity(LastIntensity, flag ? 0f : dt);
@@ -3336,15 +5821,23 @@ internal sealed class SbLowerTissue
 			comPrev = sbV;
 			comVel = (comAcc = (impactNow = default(SbV3)));
 			comHistory = true;
-			supportMean = (forceMean = -1f);
+			supportMean = (forceMean = gMag);
 			lightTime = 0f;
 			impactAge = -1f;
+			supportHold = SupportHold;
 			return default(SbV3);
 		}
 		SbV3 sbV2 = comVel + ((sbV - comPrev) / dt - comVel) * bv;
 		comPrev = sbV;
 		comAcc += ((sbV2 - comVel) / dt - comAcc) * ba;
 		comVel = sbV2;
+		if (supportHold > 0f)
+		{
+			supportHold -= dt;
+			supportMean = (forceMean = gMag);
+			impactNow = default(SbV3);
+			return default(SbV3);
+		}
 		float num2 = (float)Math.Sqrt(gWorld.Sqr);
 		if (num2 < 1E-06f)
 		{
@@ -3361,7 +5854,8 @@ internal sealed class SbLowerTissue
 		{
 			if (lightTime >= LightTime && sinceLanding >= StepMin && ImpactGain > 0f)
 			{
-				impactSize = ImpactGain * Math.Max(0f, 0f - SbV3.Dot(comVel, sbV3));
+				// No more than the fall itself could have given (g x its time).
+				impactSize = ImpactGain * Math.Min(Math.Max(0f, 0f - SbV3.Dot(comVel, sbV3)), gMag * lightTime);
 				impactAge = 0f;
 				sinceLanding = 0f;
 			}
@@ -3412,9 +5906,404 @@ internal sealed class SbLowerTissue
 		for (int i = 0; i < N; i++)
 		{
 			U[i] = (Velocity[i] = (relax[i] = default(SbV3)));
+			kneeMean[i] = default(SbV3);
 		}
+		if (old != null)
+		{
+			Array.Clear(old, 0, old.Length);
+		}
+		stepAhead = 0f;
+		showMix = 1f;
+		kneeFresh = 0f;
 		Array.Clear(edgeRelax, 0, edgeRelax.Length);
+		if (skinMs != null)
+		{
+			Array.Clear(skinMs, 0, skinMs.Length);
+		}
+		if (bendU != null)
+		{
+			Array.Clear(bendU, 0, N);
+			Array.Clear(bendV, 0, N);
+			Array.Clear(bendMark, 0, N);
+			Array.Clear(bendHoldT, 0, N);
+			bendAny = false;
+		}
+		if (gripU != null)
+		{
+			Array.Clear(gripU, 0, N);
+			Array.Clear(gripAcc, 0, N);
+			Array.Clear(gripMark, 0, N);
+			gripMarked = false;
+			gripAny = false;
+		}
+		SkinBendOn = false;
+		if (touchNode != null)
+		{
+			Array.Clear(touchNode, 0, touchNode.Length);
+		}
+		SkinTouchOn = false;
+		// The next frame starts the motion history anew (velocities and the
+		// drive from this frame's skin, not from one before the reset), and
+		// the softness and edge locks from the rest shape.
+		history = false;
+		comHistory = false;
+		if (axisSoft != null)
+		{
+			Array.Clear(axisSoft, 0, axisSoft.Length);
+		}
+		Array.Clear(edgeLock, 0, edgeLock.Length);
 	}
+
+	private SbV3 buttShare = new SbV3(1f, 1f, 1f);
+
+	private SbV3 thighShare = new SbV3(1f, 1f, 1f);
+
+	private static float DirShare(float slider)
+	{
+		return Smooth(0f, 50f, slider);
+	}
+
+	/// <summary>Mean square of each skin vertex's motion before the skin
+	/// ceiling - its swing envelope (see ComputeSkin).</summary>
+	private float[] skinMs;
+
+	/// <summary>The outer layer's displacement as the skin reads it, after
+	/// ShapePasses of smoothing over the lattice (SkinField).</summary>
+	private SbV3[] skinU;
+
+	private SbV3[] skinU2;
+
+	/// <summary>Each smoothing pass moves a node this far towards the mean
+	/// of its four neighbours on the lattice (the rings above and below, the
+	/// nodes either side).</summary>
+	internal static float ShapeSmooth = 0.5f;
+
+	internal static int ShapePasses = 2;
+
+	/// <summary>RoundField: how many more times the field is smoothed where
+	/// it is bent, and the bend it starts at and acts in full from - how
+	/// far an outer node stands off the middle of its two neighbours (round
+	/// the ring, and along the limb), as a share of its rest spacing (the
+	/// mean of its two sides), measured as the skin shows it
+	/// (ShownScale).</summary>
+	internal static int RoundPasses = 24;
+
+	internal static float RoundFrom = 0.06f;
+
+	internal static float RoundFull = 0.18f;
+
+	/// <summary>RoundField leaves a node a touch drives its dent.</summary>
+	internal static bool RoundKeepsTouch = true;
+
+	/// <summary>RoundField's last frame, for the self-test (latround): the
+	/// bends over RoundFrom at its first pass (a node counts once round its
+	/// ring and once along the limb), the most bent (as a share of the rest
+	/// spacing, as the skin shows it) and the passes run.</summary>
+	private int roundPairs;
+
+	private float roundWidest;
+
+	private int roundRan;
+
+	/// <summary>Self-test latround: what RoundField measures by and what it
+	/// did last frame.</summary>
+	internal string RoundReport()
+	{
+		System.Globalization.CultureInfo ci = System.Globalization.CultureInfo.InvariantCulture;
+		int first = (L - 1) * JA;
+		int touched = 0;
+		if (touchNode != null && touchNode.Length == N)
+		{
+			for (int k = first; k < N; k++)
+			{
+				if (touchNode[k] > 0f)
+				{
+					touched++;
+				}
+			}
+		}
+		float shown = ShownScale();
+		return "skin shows " + shown.ToString("F2", ci) + " of a node's move | outer nodes " + JA + ", a touch drives " + touched + " | last frame: bends over " + RoundFrom.ToString("F2", ci) + " at the first pass " + roundPairs + ", most " + (roundWidest * shown).ToString("F2", ci) + ", passes " + roundRan + " of " + RoundPasses;
+	}
+
+
+	/// <summary>Per outer node: one over its rest distance to the next node
+	/// of its ring, and to its node in the ring above (0: none).</summary>
+	private float[] roundInvA;
+
+	private float[] roundInvJ;
+
+	private float shownScale;
+
+	/// <summary>How much of a node's displacement the skin shows at most:
+	/// the largest skin scale with the part's gain (ComputeSkin), measured
+	/// once per build (0 = not yet). RoundField measures the strain by
+	/// it.</summary>
+	private float ShownScale()
+	{
+		if (shownScale > 0f)
+		{
+			return shownScale;
+		}
+		float[] part = (!ArmMode && Segment == 0) ? SkinButtShare() : null;
+		float top = 0f;
+		int n = Math.Min(SkinScale.Length, SkinVertex.Length);
+		for (int i = 0; i < n; i++)
+		{
+			float sc = SkinScale[i];
+			if (part != null && i < part.Length)
+			{
+				float b = part[i];
+				sc *= SbStyle.ThighGain + (1f - SbStyle.ThighGain) * b;
+			}
+			if (sc > top)
+			{
+				top = sc;
+			}
+		}
+		shownScale = Math.Max(1E-06f, top);
+		return shownScale;
+	}
+
+	/// <summary>
+	/// Keeps the drawn shape round where a swing ripples the lattice's
+	/// outer layer. A strong swing can throw one node against its
+	/// neighbours by most of their spacing; the body's mesh is as coarse as
+	/// the lattice, and drawn one to one the skin round such a node stands
+	/// up as a ridge with flat sides, or sinks as a notch. Past ShapePasses,
+	/// each outer node that stands off the middle of its two neighbours -
+	/// round the ring, and along the limb between the rings below and above
+	/// - by more than RoundFrom of their rest spacing is drawn towards that
+	/// middle, in full from RoundFull, for RoundPasses passes at most. The
+	/// bend between neighbours is what it measures, not their difference:
+	/// a section that shifts, the soft side that bulges while the firm side
+	/// stays, a swell that rises along the limb - all of them part
+	/// neighbouring nodes, but bend them hardly at all, and they stay as
+	/// the lattice made them. Measured by the difference, the bulge itself
+	/// would be smoothed out into a shift of the whole section - less
+	/// motion, and a limb that reads as bent. Nothing taken is given back. A field
+	/// under RoundFrom everywhere is returned as it is. A node a touch
+	/// drives (touchNode) keeps its dent.
+	/// </summary>
+	private SbV3[] RoundField(SbV3[] dst, SbV3[] tmp, int first)
+	{
+		roundPairs = 0;
+		roundWidest = 0f;
+		roundRan = 0;
+		if (RoundPasses <= 0 || !(RoundFull > RoundFrom))
+		{
+			return dst;
+		}
+		float shown = ShownScale();
+		if (!(shown > 0f))
+		{
+			return dst;
+		}
+		if (roundInvA == null)
+		{
+			float[] ia = new float[JA];
+			float[] ij = new float[JA];
+			for (int j = 0; j < J; j++)
+			{
+				for (int a = 0; a < A; a++)
+				{
+					int k = j * A + a;
+					SbV3 p = Rest[first + k];
+					float la = RestSpan(Rest[first + j * A + (a + A - 1) % A], p) + RestSpan(Rest[first + j * A + (a + 1) % A], p);
+					ia[k] = (la > 1E-09f) ? (2f / la) : 0f;
+					if (j > 0 && j + 1 < J)
+					{
+						float lj = RestSpan(Rest[first + k - A], p) + RestSpan(Rest[first + k + A], p);
+						ij[k] = (lj > 1E-09f) ? (2f / lj) : 0f;
+					}
+				}
+			}
+			roundInvJ = ij;
+			roundInvA = ia;
+		}
+		float from = RoundFrom / shown;
+		float span = (RoundFull - RoundFrom) / shown;
+		float step = ShapeSmooth * 0.5f;
+		float[] touch = (RoundKeepsTouch && touchNode != null && touchNode.Length == N) ? touchNode : null;
+		int pairs = 0;
+		int ran = 0;
+		float widest = 0f;
+		for (int pass = 0; pass < RoundPasses; pass++)
+		{
+			Array.Copy(dst, first, tmp, first, JA);
+			int moved = 0;
+			float most = 0f;
+			for (int j = 0; j < J; j++)
+			{
+				for (int a = 0; a < A; a++)
+				{
+					int k = j * A + a;
+					int i = first + k;
+					float e = RoundBend(dst, tmp, i, first + j * A + (a + A - 1) % A, first + j * A + (a + 1) % A, roundInvA[k], from, span, step, touch);
+					if (e > 0f)
+					{
+						moved++;
+						most = Math.Max(most, e);
+					}
+					if (j > 0 && j + 1 < J)
+					{
+						e = RoundBend(dst, tmp, i, i - A, i + A, roundInvJ[k], from, span, step, touch);
+						if (e > 0f)
+						{
+							moved++;
+							most = Math.Max(most, e);
+						}
+					}
+				}
+			}
+			if (pass == 0)
+			{
+				pairs = moved;
+				widest = most;
+			}
+			if (moved == 0)
+			{
+				break;
+			}
+			ran++;
+			for (int k = first; k < N; k++)
+			{
+				if (invMass[k] == 0f)
+				{
+					tmp[k] = default(SbV3);
+				}
+			}
+			SbV3[] t = dst;
+			dst = tmp;
+			tmp = t;
+		}
+		roundPairs = pairs;
+		roundWidest = widest;
+		roundRan = ran;
+		return dst;
+	}
+
+
+	/// <summary>The distance of two rest positions (RoundField's
+	/// spacing).</summary>
+	private static float RestSpan(SbV3 a, SbV3 b)
+	{
+		float dx = a.x - b.x;
+		float dy = a.y - b.y;
+		float dz = a.z - b.z;
+		return (float)Math.Sqrt(dx * dx + dy * dy + dz * dz);
+	}
+
+	/// <summary>One node of RoundField against its two neighbours on a line
+	/// (round the ring, or along the limb): how far it stands off their
+	/// middle (src), as a share of its rest spacing, and the share of that
+	/// it is drawn back by (into dst). Returns that share of the spacing;
+	/// 0: under the bend it starts at, or a touch holds one of the
+	/// three.</summary>
+	private static float RoundBend(SbV3[] src, SbV3[] dst, int i, int prev, int next, float inv, float from, float span, float step, float[] touch)
+	{
+		float dx = (src[prev].x + src[next].x) * 0.5f - src[i].x;
+		float dy = (src[prev].y + src[next].y) * 0.5f - src[i].y;
+		float dz = (src[prev].z + src[next].z) * 0.5f - src[i].z;
+		float e = (float)Math.Sqrt(dx * dx + dy * dy + dz * dz) * inv;
+		if (e <= from)
+		{
+			return 0f;
+		}
+		float t = (e - from) / span;
+		float h = (t >= 1f) ? 1f : (t * t * (3f - 2f * t));
+		if (touch != null)
+		{
+			h *= 1f - Math.Min(1f, Math.Max(touch[i], Math.Max(touch[prev], touch[next])));
+		}
+		if (h <= 0f)
+		{
+			return 0f;
+		}
+		h *= step;
+		dst[i].x += dx * h;
+		dst[i].y += dy * h;
+		dst[i].z += dz * h;
+		return e;
+	}
+
+	/// <summary>
+	/// The displacement field the skin is drawn from: the outer layer, read
+	/// at the frame's time between the last two substep states (showMix, see
+	/// Step) and smoothed ShapePasses times over the lattice. The solve
+	/// itself is not touched. Under a hard motion neighbouring nodes disagree for a few
+	/// substeps - one ring stopped by its room, the next still moving, the
+	/// volume pushing a third - and the skin, read straight off the nodes,
+	/// showed every such step as a corner and every pop as a flicker; the
+	/// thigh went angular. The still rings stay still (they are the mean's
+	/// anchor), so the fade into a joint is a round shoulder. Where a strong
+	/// swing still strains the layer the field is smoothed on (RoundField).
+	/// </summary>
+	private SbV3[] SkinField()
+	{
+		int first = (L - 1) * JA;
+		if (skinU == null || skinU.Length != N)
+		{
+			skinU = new SbV3[N];
+			skinU2 = new SbV3[N];
+		}
+		SbV3[] src = U;
+		SbV3[] dst = skinU;
+		float mix = showMix;
+		if (mix >= 1f || old == null)
+		{
+			Array.Copy(src, first, dst, first, JA);
+		}
+		else
+		{
+			for (int k = first; k < N; k++)
+			{
+				dst[k] = old[k] + (src[k] - old[k]) * mix;
+			}
+		}
+		if (ShapePasses <= 0 || ShapeSmooth <= 0f)
+		{
+			return dst;
+		}
+		SbV3[] tmp = skinU2;
+		float w = ShapeSmooth;
+		for (int pass = 0; pass < ShapePasses; pass++)
+		{
+			for (int j = 0; j < J; j++)
+			{
+				for (int a = 0; a < A; a++)
+				{
+					int i = first + j * A + a;
+					if (invMass[i] == 0f)
+					{
+						tmp[i] = default(SbV3);
+						continue;
+					}
+					SbV3 sum = dst[first + j * A + (a + 1) % A] + dst[first + j * A + (a + A - 1) % A];
+					int n = 2;
+					if (j > 0)
+					{
+						sum += dst[i - A];
+						n++;
+					}
+					if (j + 1 < J)
+					{
+						sum += dst[i + A];
+						n++;
+					}
+					tmp[i] = dst[i] * (1f - w) + sum * (w / (float)n);
+				}
+			}
+			SbV3[] t = dst;
+			dst = tmp;
+			tmp = t;
+		}
+		return RoundField(dst, tmp, first);
+	}
+
+	private const float SkinReachTau = 0.5f;
+
+	private const float SkinReachSpike = 3f;
 
 	internal void UpdateActivity(float intensity, float dt)
 	{
@@ -3503,6 +6392,72 @@ internal sealed class SbLowerTissue
 		}
 	}
 
+	/// <summary>No substep longer than this, whatever the lattice rate: a
+	/// substep of 50-60 ms would jolt the flesh (a quarter of a 5 Hz swing
+	/// in one implicit step).</summary>
+	internal static float MaxSubstep = 0.025f;
+
+	/// <summary>The axis spring's softness (1 / its hardening) for node n at
+	/// the relative displacement (sx, sy, sz): the room knee and the preload
+	/// along gravity (uLim, preload, PreloadFloor, KneeSharp) - in full on
+	/// the node's slow part, softer on the swing around it (KneeSwing) - the
+	/// ceiling (|u| / cap)^8 (CeilStiff) on the whole displacement, and the
+	/// tone of its layer.</summary>
+	private float Softness(int n, float sx, float sy, float sz, float toneN)
+	{
+		float s2 = sx * sx + sy * sy + sz * sz;
+		float sLim = uLim[n];
+		float sCap = ((cap[n] > 0f) ? (s2 / (cap[n] * cap[n])) : 0f);
+		float sCap4 = sCap * sCap * sCap * sCap;
+		float r = kneeRoot + (1f - kneeRoot) * TouchOf(n);
+		SbV3 km = kneeMean[n];
+		float kx = km.x + (sx - km.x) * r;
+		float ky = km.y + (sy - km.y) * r;
+		float kz = km.z + (sz - km.z) * r;
+		float k2 = kx * kx + ky * ky + kz * kz;
+		float sG = kx * gravityDir[n].x + ky * gravityDir[n].y + kz * gravityDir[n].z;
+		float sPre = Math.Max(PreloadFloor, (k2 + 2f * preload[n] * sLim * sG) / (sLim * sLim));
+		float sKnee = ((sPre < 0f) ? (1f + sPre) : (1f + (1f - KneeSharp) * sPre + KneeSharp * sPre * sPre));
+		return 1f / (sKnee * (1f + CeilStiff * sCap4) * toneN);
+	}
+
+	/// <summary>How much a body touches node n now (touchNode: 1 touched,
+	/// 0.5 beside a touched node, fading over TouchHoldTau; 0
+	/// untouched).</summary>
+	private float TouchOf(int n)
+	{
+		float[] t = touchNode;
+		return (t != null && n < t.Length) ? Math.Min(1f, t[n]) : 0f;
+	}
+
+	/// <summary>The past-the-room damping's units for a swing that
+	/// stiffens its spring hard times: the root of hard over WallFree, less
+	/// 1 - 0 up to WallFree, at most WallMax.</summary>
+	private static float WallShare(float hard)
+	{
+		if (!(hard > WallFree))
+		{
+			return 0f;
+		}
+		return Math.Min(WallMax, (float)Math.Sqrt(hard / WallFree) - 1f);
+	}
+
+	/// <summary>The large-motion damping's measure for node n at the
+	/// relative displacement (x, y, z), r in r / (1 + r): the slow part
+	/// (kneeMean) over largeRef and the swing around it over LargeSwingRoom
+	/// rooms; a node a body touches by its whole displacement over
+	/// largeRef.</summary>
+	private float LargeShare(int n, float x, float y, float z)
+	{
+		float whole = (x * x + y * y + z * z) * largeInvRef2[n];
+		SbV3 km = kneeMean[n];
+		float dx = x - km.x;
+		float dy = y - km.y;
+		float dz = z - km.z;
+		float split = (km.x * km.x + km.y * km.y + km.z * km.z) * largeInvRef2[n] + (dx * dx + dy * dy + dz * dz) * largeSwingInv2[n];
+		return split + (whole - split) * TouchOf(n);
+	}
+
 	internal void Step(float dt)
 	{
 		if (!(dt > 0f))
@@ -3513,18 +6468,50 @@ internal sealed class SbLowerTissue
 		{
 			PrepareCompliance();
 		}
-		dt = Math.Min(dt, 0.05f);
-		Steps = SbVolumeCore.CappedSteps(dt, SbPerfTune.LatticeRate(SimulationHz));
+		if (axisSoft == null || axisSoft.Length != N)
+		{
+			axisSoft = new float[N];
+		}
+		// Past the longest frame followed (a hitch) the rest is let go.
+		dt = Math.Min(dt, SbClock.Longest);
+		// The substep has one fixed length, whatever the frame took: the frame
+		// time only says how many substeps are due, and every one is run. The
+		// last one runs up to a substep past the frame's time (stepAhead) and
+		// the skin is read between the last two substep states at the frame's
+		// own time (showMix), so the flesh moves as smoothly as the frames do
+		// and on time; the same substeps at any frame rate give the same
+		// motion, live as in a recording. The length is the lattice rate's
+		// (never above MaxSubstep) and stays the same through any motion:
+		// the resting shape depends a little on the substep (the passes are
+		// cut off, not converged), so a length that changed from frame to
+		// frame showed as a tremble of the thin parts.
+		float rate = Math.Max(1f, SbPerfTune.LatticeRate(SimulationHz));
+		float num = Math.Min(1f / rate, MaxSubstep);
+		LastSub = num;
+		float behind = dt - stepAhead;
+		if (!(behind > 0f))
+		{
+			stepAhead = -behind;
+			Steps = 0;
+			showMix = ((shownSub > 0f) ? Math.Max(0f, Math.Min(1f, 1f - stepAhead / shownSub)) : 1f);
+			return;
+		}
+		Steps = Math.Max(1, (int)Math.Ceiling(behind / num - 0.0001f));
+		stepAhead = (float)Steps * num - behind;
+		shownSub = num;
+		showMix = Math.Max(0f, Math.Min(1f, 1f - stepAhead / num));
 		int passes = SbPerfTune.LatticePasses(Iterations);
-		float num = dt / (float)Steps;
 		float num2 = 1f / (num * num);
+		float lockBlend = LockBlend;
 		float tone = Tone;
 		float num3 = 1f + (Tone - 1f) * (toneWeightFat / Math.Max(0.001f, toneWeightMuscle));
 		int num4 = ML * JA;
 		SbV3[] u = U;
 		SbV3[] velocity = Velocity;
 		float[] array = invMass;
-		float num5 = 1f - (float)Math.Exp((0f - dt) / Math.Max(0.001f, RelaxTime));
+		float num5 = 1f - (float)Math.Exp((0f - (float)Steps * num) / Math.Max(0.001f, RelaxTime));
+		kneeRoot = (float)Math.Sqrt(Math.Max(0f, Math.Min(1f, KneeSwing)));
+		float kneeStepAlpha = 1f - (float)Math.Exp((0f - num) / Math.Max(0.001f, KneeMeanTau));
 		if (num != factorStep || factorVersion != materialVersion)
 		{
 			factorStep = num;
@@ -3533,6 +6520,7 @@ internal sealed class SbLowerTissue
 			{
 				dampFactor[i] = (float)Math.Exp((0f - damp[i]) * num);
 				largeStep[i] = largeGain[i] * num;
+				wallStep[i] = wallGain[i] * num;
 			}
 			for (int j = 0; j < edgeA.Length; j++)
 			{
@@ -3544,8 +6532,22 @@ internal sealed class SbLowerTissue
 		float[] array4 = lambdaAxis;
 		SbV3[] array5 = relax;
 		SbV3[] array6 = edgeRelax;
+		bool wave = Wave != null && WaveNode >= 0 && WaveNode < N && WaveLeft > 0;
+		float reachFree = ReachFree * Length;
+		float reachFree2 = reachFree * reachFree;
+		float reachSpan = Math.Max(1E-06f, (ReachTop - ReachFree) * Length);
+		float alongCut = 1f - Math.Min(1f, Math.Max(0f, AlongPush));
+		SbV3 boneWay = AxisY;
 		for (int k = 0; k < Steps; k++)
 		{
+			if (wave)
+			{
+				WaveRow("s", k);
+				if (--WaveLeft <= 0)
+				{
+					wave = false;
+				}
+			}
 			for (int l = 0; l < N; l++)
 			{
 				old[l] = u[l];
@@ -3554,18 +6556,36 @@ internal sealed class SbLowerTissue
 					u[l] = (velocity[l] = (array5[l] = default(SbV3)));
 					continue;
 				}
-				float num6 = 0f - gainArr[l];
-				float num7 = 0f - gainLP[l];
-				float num8 = gravityArr[l];
+				float num6 = (0f - gainArr[l]) * GainScale * num;
+				float num7 = (0f - gainLP[l]) * GainScale * num;
+				float num8 = gravityArr[l] * GravScale * num;
 				SbV3 sbV = accLP2[l];
 				int pd = l * 3;
-				velocity[l].x += ((accel[l].x * num6 + sbV.x * num7) * pushDir[pd] + load[l].x * num8) * num;
-				velocity[l].y += ((accel[l].y * num6 + sbV.y * num7) * pushDir[pd + 1] + load[l].y * num8) * num;
-				velocity[l].z += ((accel[l].z * num6 + sbV.z * num7) * pushDir[pd + 2] + load[l].z * num8) * num;
+				float pushX = (accel[l].x * num6 + sbV.x * num7) * pushDir[pd];
+				float pushY = (accel[l].y * num6 + sbV.y * num7) * pushDir[pd + 1];
+				float pushZ = (accel[l].z * num6 + sbV.z * num7) * pushDir[pd + 2];
+				// A limb's flesh takes AlongPush of the push along its bone;
+				// above the knee the push along it fades sooner than across
+				// it (alongShare).
+				float held = 1f - (1f - alongCut * limbFlesh[l]) * alongShare[l];
+				if (held > 0f)
+				{
+					float along = (pushX * boneWay.x + pushY * boneWay.y + pushZ * boneWay.z) * held;
+					pushX -= boneWay.x * along;
+					pushY -= boneWay.y * along;
+					pushZ -= boneWay.z * along;
+				}
+				velocity[l].x += pushX + load[l].x * num8;
+				velocity[l].y += pushY + load[l].y * num8;
+				velocity[l].z += pushZ + load[l].z * num8;
 				u[l].x += velocity[l].x * num;
 				u[l].y += velocity[l].y * num;
 				u[l].z += velocity[l].z * num;
 				array4[l * 3] = (array4[l * 3 + 1] = (array4[l * 3 + 2] = 0f));
+			}
+			if (wave)
+			{
+				WaveRow("p", k);
 			}
 			Array.Clear(edgeLambda, 0, edgeLambda.Length);
 			Array.Clear(hexLambda, 0, hexLambda.Length);
@@ -3589,8 +6609,60 @@ internal sealed class SbLowerTissue
 					num17 *= num17;
 					num15 += num17 * num17;
 				}
+				if (lockBlend < 1f)
+				{
+					num15 = edgeLock[m] + (num15 - edgeLock[m]) * lockBlend;
+				}
 				edgeAlpha[m] = edgeCompliance[m] * num2 / (1f + num15);
 				edgeLock[m] = num15;
+			}
+			// The axis spring's softness - the room knee, the preload and the
+			// ceiling (|u|/cap)^8 - is read once per substep, where the node
+			// starts it, blended over the last substeps like the edges' lock
+			// above (LockBlend). Read again inside every pass it changes under
+			// the pass's accumulated multiplier, which assumes one softness, and
+			// the passes never agree. Each node's slow part (kneeMean) is
+			// brought up to date here, once a substep: the knee and the
+			// large-motion damping read the swing around it (KneeSwing).
+			float kneeAlpha = (kneeFresh < KneeMeanTau) ? 1f : kneeStepAlpha;
+			if (kneeFresh < KneeMeanTau)
+			{
+				kneeFresh += num;
+			}
+			for (int sn = 0; sn < N; sn++)
+			{
+				if (array[sn] == 0f)
+				{
+					axisSoft[sn] = 0f;
+					wallNow[sn] = 0f;
+					continue;
+				}
+				float sx = u[sn].x;
+				float sy = u[sn].y;
+				float sz = u[sn].z;
+				if (sn >= JA)
+				{
+					int sp = sn - JA;
+					sx -= u[sp].x;
+					sy -= u[sp].y;
+					sz -= u[sp].z;
+				}
+				SbV3 km = kneeMean[sn];
+				km.x += (sx - km.x) * kneeAlpha;
+				km.y += (sy - km.y) * kneeAlpha;
+				km.z += (sz - km.z) * kneeAlpha;
+				kneeMean[sn] = km;
+				float softNow = Softness(sn, sx, sy, sz, (sn < num4) ? tone : num3);
+				axisSoft[sn] = ((lockBlend < 1f && axisSoft[sn] > 0f) ? (axisSoft[sn] + (softNow - axisSoft[sn]) * lockBlend) : softNow);
+				// The damping past the room reads the swing as it stands this
+				// substep (not blended like the softness the passes share: it
+				// acts where the node turns, and a damping late by the blend's
+				// substeps lets the first bounce go), counted from the slow
+				// part: a sag or a held pose past the room adds none.
+				float wx = sx - km.x;
+				float wy = sy - km.y;
+				float wz = sz - km.z;
+				wallNow[sn] = WallShare(1f + kneeRoot * kneeRoot * (wx * wx + wy * wy + wz * wz) / (uLim[sn] * uLim[sn])) * (1f - TouchOf(sn));
 			}
 			for (int n = 0; n < passes; n++)
 			{
@@ -3599,7 +6671,6 @@ internal sealed class SbLowerTissue
 					float num19 = array[num18];
 					if (num19 != 0f)
 					{
-						bool flag = num18 < num4;
 						bool flag2 = num18 < JA;
 						int num20 = (flag2 ? num18 : (num18 - JA));
 						float num21 = (flag2 ? 0f : array[num20]);
@@ -3612,27 +6683,44 @@ internal sealed class SbLowerTissue
 							num23 -= u[num20].y;
 							num24 -= u[num20].z;
 						}
-						float num25 = num22 * num22 + num23 * num23 + num24 * num24;
-						float num26 = uLim[num18];
-						float num27 = ((cap[num18] > 0f) ? (num25 / (cap[num18] * cap[num18])) : 0f);
-						float num28 = num27 * num27 * num27 * num27;
-						float num29 = num22 * gravityDir[num18].x + num23 * gravityDir[num18].y + num24 * gravityDir[num18].z;
-						float num30 = Math.Max(PreloadFloor, (num25 + 2f * preload[num18] * num26 * num29) / (num26 * num26));
-						float num31 = ((num30 < 0f) ? (1f + num30) : (1f + (1f - KneeSharp) * num30 + KneeSharp * num30 * num30));
-						if (riseStop[num18] > 0f)
-						{
-							float num32 = Math.Max(0f, (0f - num29) / num26 - preload[num18] - RiseFree);
-							num31 *= 1f + riseStop[num18] * num32 * num32;
-						}
-						float num33 = 1f / (num31 * (1f + CeilStiff * num28) * (flag ? tone : num3));
+						float num33 = axisSoft[num18];
 						float num34 = relaxShare[num18];
+						float rx = num22;
+						float ry = num23;
+						float rz = num24;
 						num22 -= array5[num18].x * num34;
 						num23 -= array5[num18].y * num34;
 						num24 -= array5[num18].z * num34;
+						float num38 = num19 + num21;
+						// The spring hardens with the displacement (the room knee, the
+						// preload, the ceiling). Solved with the softness of where the node
+						// stood, a node swinging out is held with the softer spring of its
+						// smaller start and a node swinging back with the stiffer spring of
+						// its larger one, and every cycle gains energy. The pass is run once
+						// to see where it leaves the node, and the softness there is the one
+						// used: the spring of the end, which loses a little energy a cycle.
+						float px = 0f;
+						float py = 0f;
+						float pz = 0f;
+						for (int num39 = 0; num39 < 3; num39++)
+						{
+							int num40 = num18 * 9 + num39 * 3;
+							int num41 = num18 * 3 + num39;
+							float num42 = array2[num40];
+							float num43 = array2[num40 + 1];
+							float num44 = array2[num40 + 2];
+							float num45 = num22 * num42 + num23 * num43 + num24 * num44;
+							float num46 = array3[num41] * num33 * num2;
+							float num47 = (0f - num45 - num46 * array4[num41]) / (num38 + num46);
+							px += num42 * num47;
+							py += num43 * num47;
+							pz += num44 * num47;
+						}
+						float softEnd = Softness(num18, rx + px * num38, ry + py * num38, rz + pz * num38, (num18 < num4) ? tone : num3);
+						num33 = ((lockBlend < 1f) ? (num33 + (softEnd - num33) * lockBlend) : softEnd);
 						float num35 = 0f;
 						float num36 = 0f;
 						float num37 = 0f;
-						float num38 = num19 + num21;
 						for (int num39 = 0; num39 < 3; num39++)
 						{
 							int num40 = num18 * 9 + num39 * 3;
@@ -3659,6 +6747,10 @@ internal sealed class SbLowerTissue
 						}
 					}
 				}
+				if (wave)
+				{
+					WaveRow("a" + n, k);
+				}
 				for (int num48 = 0; num48 < edgeA.Length; num48++)
 				{
 					int num49 = edgeA[num48];
@@ -3669,20 +6761,19 @@ internal sealed class SbLowerTissue
 					if (num53 != 0f)
 					{
 						float num54 = edgeAlpha[num48];
-						float num55 = 1f / (num53 + num54);
+						float num62 = edgeLock[num48];
 						SbV3 sbV2 = edgeLambda[num48];
 						float num56 = edgeRelaxShare[num48];
 						float num57 = u[num49].x - u[num50].x - array6[num48].x * num56;
 						float num58 = u[num49].y - u[num50].y - array6[num48].y * num56;
 						float num59 = u[num49].z - u[num50].z - array6[num48].z * num56;
+						float num61 = edgeCompliance[num48] * num2;
+						int num60 = num48 * 3;
 						float num66;
 						float num67;
 						float num68;
 						if (dirCoupleOn)
 						{
-							int num60 = num48 * 3;
-							float num61 = edgeCompliance[num48] * num2;
-							float num62 = edgeLock[num48];
 							float num63 = num61 / (edgeDir[num60] + num62);
 							float num64 = num61 / (edgeDir[num60 + 1] + num62);
 							float num65 = num61 / (edgeDir[num60 + 2] + num62);
@@ -3692,6 +6783,7 @@ internal sealed class SbLowerTissue
 						}
 						else
 						{
+							float num55 = 1f / (num53 + num54);
 							num66 = (0f - num57 - sbV2.x * num54) * num55;
 							num67 = (0f - num58 - sbV2.y * num54) * num55;
 							num68 = (0f - num59 - sbV2.z * num54) * num55;
@@ -3704,6 +6796,10 @@ internal sealed class SbLowerTissue
 						u[num50].y -= num67 * num52;
 						u[num50].z -= num68 * num52;
 					}
+				}
+				if (wave)
+				{
+					WaveRow("e" + n, k);
 				}
 				for (int num69 = 0; num69 < hexRest.Length; num69++)
 				{
@@ -3723,7 +6819,7 @@ internal sealed class SbLowerTissue
 							num72 += sbV3.x * u[num74].x + sbV3.y * u[num74].y + sbV3.z * u[num74].z;
 						}
 					}
-					float num75 = bulkCompliance * hexRest[num69] * num2 * supportComplianceN[hex[num71 + 4]];
+					float num75 = bulkCompliance * hexRest[num69] * num2 * supportComplianceN[hex[num71 + 4]] * hexSoft[num69];
 					float num76 = (0f - num72 - num75 * hexLambda[num69]) / (num70 + num75);
 					hexLambda[num69] += num76;
 					for (int num77 = 0; num77 < 8; num77++)
@@ -3742,37 +6838,45 @@ internal sealed class SbLowerTissue
 						}
 					}
 				}
-			}
-			for (int num80 = 0; num80 < N; num80++)
-			{
-				if (array[num80] != 0f)
+				// The pressed nodes stay out to their contact planes, the nodes
+				// at rest on a body no nearer to it than they stand (ContactEnd).
+				if (Held)
 				{
-					bool num81 = num80 < JA;
-					int num82 = (num81 ? (-1) : (num80 - JA));
-					float num83 = (num81 ? 0f : u[num82].x);
-					float num84 = (num81 ? 0f : u[num82].y);
-					float num85 = (num81 ? 0f : u[num82].z);
-					float num86 = u[num80].x - num83;
-					float num87 = u[num80].y - num84;
-					float num88 = u[num80].z - num85;
-					float num89 = num86 * num86 + num87 * num87 + num88 * num88;
-					float num90 = cap[num80] * CapEmergency;
-					float num91 = CapKnee * num90;
-					if (num90 <= 1E-09f)
+					for (int cq = 0; cq < cCount; cq++)
 					{
-						u[num80].x = num83;
-						u[num80].y = num84;
-						u[num80].z = num85;
+						int cm = cIdx[cq];
+						SbV3 cn = cPlaneN[cq];
+						float cs = u[cm].x * cn.x + u[cm].y * cn.y + u[cm].z * cn.z - cPlaneD[cq];
+						if (cs < 0f)
+						{
+							u[cm].x -= cn.x * cs;
+							u[cm].y -= cn.y * cs;
+							u[cm].z -= cn.z * cs;
+						}
 					}
-					else if (!(num89 <= num91 * num91))
-					{
-						float num92 = (float)Math.Sqrt(num89);
-						float num93 = num90 - num91;
-						float num94 = (num91 + num93 * (float)Math.Tanh((num92 - num91) / num93)) / num92;
-						u[num80].x = num83 + num86 * num94;
-						u[num80].y = num84 + num87 * num94;
-						u[num80].z = num85 + num88 * num94;
-					}
+				}
+				if (wave)
+				{
+					WaveRow("h" + n, k);
+				}
+			}
+			// No node travels the limb's own length: past ReachFree of it the
+			// whole displacement is bent over towards ReachTop - one to one
+			// where the bend starts, never reaching the top - whatever throws
+			// the node. Once a substep, on the position: a node that stays
+			// past ReachFree is drawn back a little more at every substep (a
+			// soft wall), and the speed read below carries both that and the
+			// part of the run the bend took.
+			for (int rb = 0; rb < N; rb++)
+			{
+				float rb2 = u[rb].Sqr;
+				if (rb2 > reachFree2 && array[rb] != 0f)
+				{
+					float rbLen = (float)Math.Sqrt(rb2);
+					float rbK = (reachFree + reachSpan * (1f - (float)Math.Exp((reachFree - rbLen) / reachSpan))) / rbLen;
+					u[rb].x *= rbK;
+					u[rb].y *= rbK;
+					u[rb].z *= rbK;
 				}
 			}
 			float num95 = 1f / num;
@@ -3803,9 +6907,10 @@ internal sealed class SbLowerTissue
 						float num99 = ((Bracing > 0f) ? ((float)Math.Exp((0f - damp[num98]) * num * (1f + braceK[num98] * Bracing))) : dampFactor[num98]);
 						if (largeStep[num98] > 0f)
 						{
-							float num100 = (u[num98].x * u[num98].x + u[num98].y * u[num98].y + u[num98].z * u[num98].z) * largeInvRef2[num98];
+							float num100 = LargeShare(num98, u[num98].x, u[num98].y, u[num98].z);
 							num99 /= 1f + largeStep[num98] * num100 / (1f + num100);
 						}
+						num99 /= 1f + wallStep[num98] * wallNow[num98];
 						velocity[num98].x *= num99;
 						velocity[num98].y *= num99;
 						velocity[num98].z *= num99;
@@ -3833,9 +6938,10 @@ internal sealed class SbLowerTissue
 						float num107 = ((Bracing > 0f) ? ((float)Math.Exp((0f - damp[num102]) * num * (1f + braceK[num102] * Bracing))) : dampFactor[num102]);
 						if (largeStep[num102] > 0f)
 						{
-							float num108 = (num104 * num104 + num105 * num105 + num106 * num106) * largeInvRef2[num102];
+							float num108 = LargeShare(num102, num104, num105, num106);
 							num107 /= 1f + largeStep[num102] * num108 / (1f + num108);
 						}
+						num107 /= 1f + wallStep[num102] * wallNow[num102];
 						velocity[num102] = new SbV3(sbV5.x + (velocity[num102].x - sbV5.x) * num107, sbV5.y + (velocity[num102].y - sbV5.y) * num107, sbV5.z + (velocity[num102].z - sbV5.z) * num107);
 					}
 				}
@@ -3863,23 +6969,6 @@ internal sealed class SbLowerTissue
 					velocity[num111].x += num116 * num113;
 					velocity[num111].y += num117 * num113;
 					velocity[num111].z += num118 * num113;
-				}
-			}
-		}
-		// Rest calming (RestDelay): once the body has been still for a
-		// while, what is left of the thigh's swing is braked to a stop.
-		// It only takes speed away, so it can never push the flesh.
-		stillTime = (LastIntensity < RestQuiet) ? (stillTime + dt) : 0f;
-		float calm = Smooth(RestDelay, RestDelay + RestRamp, stillTime);
-		if (calm > 0f)
-		{
-			float brake = RestBrake * calm * dt;
-			for (int ci = 0; ci < N; ci++)
-			{
-				float own = thighOwn[ci];
-				if (own > 0f && array[ci] != 0f)
-				{
-					velocity[ci] = velocity[ci] * (float)Math.Exp((0f - brake) * own);
 				}
 			}
 		}
@@ -3915,13 +7004,27 @@ internal sealed class SbLowerTissue
 		}
 		float num127 = 0f;
 		float num128 = 0f;
+		float roomShare = 0f;
 		for (int num129 = 0; num129 < N; num129++)
 		{
-			num127 = Math.Max(num127, u[num129].Sqr);
+			float uSq = u[num129].Sqr;
+			num127 = Math.Max(num127, uSq);
 			num128 = Math.Max(num128, velocity[num129].Sqr);
+			float room = uLim[num129];
+			if (room > 1E-07f && invMass[num129] > 0f)
+			{
+				SbV3 rel = u[num129];
+				if (num129 >= JA)
+				{
+					rel -= u[num129 - JA];
+				}
+				roomShare = Math.Max(roomShare, rel.Sqr / (room * room));
+			}
 		}
 		MaxDisplacement = (float)Math.Sqrt(num127);
 		MaxSpeed = (float)Math.Sqrt(num128);
+		PeakDisplacement = Math.Max(PeakDisplacement, MaxDisplacement);
+		PeakRoomShare = Math.Max(PeakRoomShare, (float)Math.Sqrt(roomShare));
 		if (float.IsNaN(MaxDisplacement) || float.IsInfinity(MaxDisplacement) || MaxDisplacement > Length)
 		{
 			Reset();
@@ -3951,9 +7054,10 @@ internal sealed class SbLowerTissue
 					num5 -= u[num7].y;
 					num6 -= u[num7].z;
 				}
-				float num8 = (num4 * num4 + num5 * num5 + num6 * num6) * largeInvRef2[num];
+				float num8 = LargeShare(num, num4, num5, num6);
 				num3 += largeC[num] * num8 / (1f + num8);
 			}
+			num3 += wallC[num] * wallNow[num];
 			chainC[i] = num3 * h;
 		}
 		float num9 = 0f;
@@ -4015,11 +7119,32 @@ internal sealed class SbLowerTissue
 		}
 	}
 
-	internal void ComputeSkin(float[] x, float[] y, float[] z)
+	/// <summary>
+	/// The skin ceiling (SkinLimit, zero at the still edge of the region).
+	/// Where the flesh is thin - a hand's width above the knee, at the ankle,
+	/// the elbow - a soft limb's swing is many times that ceiling; cut with a
+	/// soft knee at the instant, the skin would sit on it and flip from one
+	/// side to the other within a frame or two at every turn of an up and
+	/// down motion ("the thighs crash into the boundary and shake"). Each
+	/// vertex's whole swing is scaled down to
+	/// SkinKnee of its ceiling by its own envelope (the mean square of its
+	/// motion over SkinReachTau, one solve entering at most at SkinReachSpike
+	/// times the envelope), so the motion keeps its shape and fades to
+	/// nothing towards the edge instead of hitting it; the knee itself only
+	/// rounds off the first beat of a stronger motion.
+	/// </summary>
+	internal void ComputeSkin(float[] x, float[] y, float[] z, float dt)
 	{
-		SbV3[] u = U;
+		SbV3[] u = SkinField();
 		int num = SkinVertex.Length;
 		float[] part = (!ArmMode && Segment == 0) ? SkinButtShare() : null;
+		if (skinMs == null || skinMs.Length != num)
+		{
+			skinMs = new float[num];
+		}
+		float alpha = (dt > 0f) ? (1f - (float)Math.Exp((0f - dt) / SkinReachTau)) : 0f;
+		float[] edge = (AlongSlope > 0f) ? skinEdgeDistance : null;
+		SbV3 way = AxisY;
 		for (int i = 0; i < num; i++)
 		{
 			float num2 = 0f;
@@ -4035,27 +7160,98 @@ internal sealed class SbLowerTissue
 				num4 += sbV.z * num6;
 			}
 			float num7 = SkinScale[i];
-			float limit = SkinLimit[i] * skinLimitScale;
+			float limit = SkinLimit[i];
+			float far = ThighReach * skinLimitScale;
+			SbV3 share = thighShare;
 			if (part != null)
 			{
 				float b = part[i];
 				float gain = SbStyle.ThighGain + (1f - SbStyle.ThighGain) * b;
 				float ceil = SbStyle.ThighCeilGain + (1f - SbStyle.ThighCeilGain) * b;
 				num7 *= gain;
-				limit *= ceil * (ThighReach + (ButtReach - ThighReach) * b);
+				limit *= ceil * (far + (ButtReach * skinLimitScaleButt - far) * b);
+				share = thighShare + (buttShare - thighShare) * b;
 			}
 			else
 			{
-				limit *= ThighReach;
+				limit *= far;
 			}
-			num2 *= num7;
-			num3 *= num7;
-			num4 *= num7;
-			float num8 = SkinClampScale(num2 * num2 + num3 * num3 + num4 * num4, limit);
-			x[i] = num2 * num8;
-			y[i] = num3 * num8;
-			z[i] = num4 * num8;
+			num2 *= num7 * share.x;
+			num3 *= num7 * share.y;
+			num4 *= num7 * share.z;
+			float mag2 = num2 * num2 + num3 * num3 + num4 * num4;
+			float room = SkinKnee * limit;
+			float ms = skinMs[i];
+			float env = (float)Math.Sqrt(2f * ms);
+			float reach = (env > room && env > 1E-12f) ? (room / env) : 1f;
+			float spike = Math.Max(SkinReachSpike * env, room);
+			ms += (Math.Min(mag2, spike * spike) - ms) * alpha;
+			skinMs[i] = (float.IsNaN(ms) || float.IsInfinity(ms)) ? 0f : ms;
+			num2 *= reach;
+			num3 *= reach;
+			num4 *= reach;
+			float num8 = SkinClampScale(mag2 * reach * reach, limit);
+			num2 *= num8;
+			num3 *= num8;
+			num4 *= num8;
+			if (edge != null && edge[i] < 1E+06f)
+			{
+				// The slide along the spine, held softly within its room (AlongSlope).
+				float slide = num2 * way.x + num3 * way.y + num4 * way.z;
+				float alongRoom = AlongSlope * edge[i];
+				float cut = 0f - slide;
+				if (alongRoom > 1E-07f)
+				{
+					float q = slide / alongRoom;
+					q *= q;
+					cut = slide / (float)Math.Sqrt(Math.Sqrt(1.0 + (double)q * (double)q)) - slide;
+				}
+				num2 += way.x * cut;
+				num3 += way.y * cut;
+				num4 += way.z * cut;
+			}
+			x[i] = num2;
+			y[i] = num3;
+			z[i] = num4;
 		}
+		// The bend, laid on past the ceiling as the imprint is (Contact > Moves as a whole),
+		// and kept apart (SkinBend) for the skin the next contact is measured on.
+		SkinBendOn = false;
+		bool bendOn = BendStep(dt);
+		bool gripOn = GripStep(dt);
+		if (bendOn || gripOn)
+		{
+			if (SkinBend == null || SkinBend.Length != num)
+			{
+				SkinBend = new SbV3[num];
+			}
+			SkinBendOn = true;
+			for (int i = 0; i < num; i++)
+			{
+				float bx = 0f;
+				float by = 0f;
+				float bz = 0f;
+				int j = SkinStart[i];
+				for (int e = SkinStart[i + 1]; j < e; j++)
+				{
+					int nd = SkinNode[j];
+					SbV3 b = bendOn ? bendU[nd] : default(SbV3);
+					if (gripOn)
+					{
+						b = b + gripU[nd];
+					}
+					float wj = SkinWeight[j];
+					bx += b.x * wj;
+					by += b.y * wj;
+					bz += b.z * wj;
+				}
+				x[i] += bx;
+				y[i] += by;
+				z[i] += bz;
+				SkinBend[i] = new SbV3(bx, by, bz);
+			}
+		}
+		TouchShare(dt);
 		if (FoldGuard <= 0f || foldA == null)
 		{
 			return;

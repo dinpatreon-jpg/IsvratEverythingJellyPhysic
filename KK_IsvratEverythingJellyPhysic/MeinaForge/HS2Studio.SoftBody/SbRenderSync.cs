@@ -72,7 +72,8 @@ internal static class SbRenderSync
 
 	internal static void SyncForBody(SkinnedMeshRenderer body, bool forceSkinBinding = false)
 	{
-		if (!(body == null) && shadows.TryGetValue(body, out var value))
+		// Studio Soft Body's copy on the body: its mesh, not handed on.
+		if (!(body == null) && shadows.TryGetValue(body, out var value) && !SbStudioSoftBody.IsTheirs(body.sharedMesh))
 		{
 			if (value == null)
 			{

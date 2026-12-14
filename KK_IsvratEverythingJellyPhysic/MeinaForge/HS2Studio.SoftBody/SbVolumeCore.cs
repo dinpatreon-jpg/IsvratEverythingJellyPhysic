@@ -26,8 +26,6 @@ internal sealed class SbVolumeCore
 
 		internal float Stiffness;
 
-		internal float GuardVolume;
-
 		internal float TrustRadius;
 
 		internal float ShearScale;
@@ -41,8 +39,6 @@ internal sealed class SbVolumeCore
 		internal double LD;
 
 		internal double LS;
-
-		internal float Grow;
 	}
 
 	internal sealed class Cell
@@ -66,11 +62,7 @@ internal sealed class SbVolumeCore
 
 		internal bool Ready;
 
-		internal int Resets;
-
 		internal float MinJ;
-
-		internal float MaxSpeed;
 
 		internal float InputActivity;
 
@@ -123,29 +115,17 @@ internal sealed class SbVolumeCore
 
 	internal float ZoneVolume;
 
-	internal float[] ZoneWeight;
-
 	private double zoneLambda;
 
 	internal bool Ready;
 
 	internal int Steps;
 
-	internal int Resets;
-
 	internal int Inverted;
-
-	internal float RestMs;
 
 	internal float MinJ = 1f;
 
-	internal float MaxJ = 1f;
-
-	internal float MaxDisplacement;
-
 	internal float TotalVolume;
-
-	internal Action<float> Contacts;
 
 	internal SbV3 AxisX = new SbV3(1f, 0f, 0f);
 
@@ -153,15 +133,9 @@ internal sealed class SbVolumeCore
 
 	internal float Sway = 1f;
 
-	internal float Stretch = 1f;
-
 	internal float Squash = 1f;
 
 	internal float Drag = 1.4f;
-
-	internal float RecoilLoss;
-
-	internal float MaxSpeed;
 
 	internal float LocalBulk;
 
@@ -171,20 +145,18 @@ internal sealed class SbVolumeCore
 
 	internal float MotionScale = 0.125f;
 
-	internal float LastNonlinearDrag;
-
 	internal float SimulationHz = 180f;
 
-	/// <summary>Substeps for one frame: never more than a 40 fps frame
-	/// needs; below that each substep is simply longer. Following the frame
-	/// time alone (ceil(dt x Hz)), a slow frame would ask for MORE substeps
-	/// and the next frame would get slower still.</summary>
-	internal static int CappedSteps(float dt, float hz)
-	{
-		int want = (int)Math.Ceiling(dt * hz);
-		int cap = Math.Max(1, (int)Math.Ceiling(hz / SbPerfTune.StepsCapFps));
-		return Math.Max(1, Math.Min(cap, want));
-	}
+	/// <summary>Set by the caller for the next Advance: the span is this many
+	/// whole substeps of the part's rate (SbVolume.GridSteps).</summary>
+	internal int GridSteps;
+
+	/// <summary>Set by the caller for the next Advance: the game time the
+	/// body's motion (Rest) has moved since the last Advance read it. The
+	/// span stepped can differ from it by up to a substep; the body's speed
+	/// is read over this time, its change spent over the span. 0 = the
+	/// span.</summary>
+	internal float InputSpan;
 
 	internal float MotionTimeScale = 1f;
 
@@ -255,31 +227,17 @@ internal sealed class SbVolumeCore
 
 	private readonly float[] fiberLambda;
 
-	internal SbV3 GravityDirection = new SbV3(0f, -1f, 0f);
-
-	internal bool AllowSleep;
-
-	internal Action<float> ExternalForces;
-
-	internal SbV3[] ExternalAcceleration;
-
-	internal bool ExternalAwake;
-
-	internal float ExternalHz;
-
 	private float restDensity = 1000f;
 
 	internal bool RebaseInput;
 
 	internal float Density => restDensity;
 
-	internal static float MaterialStiffness(float depth, float support, float surfaceRatio)
+	internal static float MaterialStiffness(float depth, float support)
 	{
 		float num = Math.Max(0f, Math.Min(1f, depth));
 		float num2 = 1f - num;
-		float num3 = 1f + 8f * Math.Max(0f, Math.Min(1f, support)) * num2 * num2 * num2;
-		float num4 = 1f / Math.Max(0.3f, Math.Min(3f, surfaceRatio));
-		return num3 * (1f + (num4 - 1f) * num * num);
+		return 1f + 8f * Math.Max(0f, Math.Min(1f, support)) * num2 * num2 * num2;
 	}
 
 	internal SbVolumeCore(SbV3[] rest, int[] indices, bool[] pins, int[] cellSizes = null)
@@ -384,7 +342,14 @@ internal sealed class SbVolumeCore
 		{
 			throw new InvalidOperationException("Incomplete tissue pressure grouping");
 		}
-		BakeRest(1000f);
+		for (int k = 0; k < Cells.Length; k++)
+		{
+			Cells[k].Volume = 0f;
+			for (int l = 0; l < Cells[k].TetCount; l++)
+			{
+				Cells[k].Volume += Tets[Cells[k].FirstTet + l].Volume;
+			}
+		}
 		Dictionary<string, int[]> dictionary = new Dictionary<string, int[]>();
 		Dictionary<string, int> dictionary2 = new Dictionary<string, int>();
 		Tet[] tets = Tets;
@@ -465,17 +430,6 @@ internal sealed class SbVolumeCore
 		{
 			InvMass[j] = (Pinned[j] ? 0f : (1f / Math.Max(1E-09f, InvMass[j])));
 		}
-		if (Cells != null)
-		{
-			for (int k = 0; k < Cells.Length; k++)
-			{
-				Cells[k].Volume = 0f;
-				for (int l = 0; l < Cells[k].TetCount; l++)
-				{
-					Cells[k].Volume += Tets[Cells[k].FirstTet + l].Volume;
-				}
-			}
-		}
 		ZoneVolume = TotalVolume;
 	}
 
@@ -492,6 +446,18 @@ internal sealed class SbVolumeCore
 		}
 	}
 
+	/// <summary>A frame with no substep due (SbVolume.GridSteps): the state
+	/// stays, laid on the body where it is now.</summary>
+	internal void RebaseX()
+	{
+		for (int i = 0; i < X.Length; i++)
+		{
+			X[i].x = Rest[i].x + Q[i].x;
+			X[i].y = Rest[i].y + Q[i].y;
+			X[i].z = Rest[i].z + Q[i].z;
+		}
+	}
+
 	internal void Reset()
 	{
 		for (int i = 0; i < X.Length; i++)
@@ -502,7 +468,6 @@ internal sealed class SbVolumeCore
 		InputActivity = 0f;
 		historyStep = 0f;
 		Ready = true;
-		Resets++;
 		RebaseInput = false;
 	}
 
@@ -522,9 +487,7 @@ internal sealed class SbVolumeCore
 			(SbV3[])historyVelocity.Clone()
 		};
 		snapshot.Ready = Ready;
-		snapshot.Resets = Resets;
 		snapshot.MinJ = MinJ;
-		snapshot.MaxSpeed = MaxSpeed;
 		snapshot.InputActivity = InputActivity;
 		snapshot.HistoryStep = historyStep;
 		snapshot.RebaseInput = RebaseInput;
@@ -539,9 +502,7 @@ internal sealed class SbVolumeCore
 			Array.Copy(s.Data[i], array[i], array[i].Length);
 		}
 		Ready = s.Ready;
-		Resets = s.Resets;
 		MinJ = s.MinJ;
-		MaxSpeed = s.MaxSpeed;
 		InputActivity = s.InputActivity;
 		historyStep = s.HistoryStep;
 		RebaseInput = s.RebaseInput;
@@ -574,13 +535,6 @@ internal sealed class SbVolumeCore
 		SbV3 sbV5 = t.G1;
 		SbV3 sbV6 = t.G2;
 		SbV3 sbV7 = t.G3;
-		if (t.Grow > 0f)
-		{
-			float grow = t.Grow;
-			sbV5 = new SbV3(sbV5.x * grow, sbV5.y * grow, sbV5.z * grow);
-			sbV6 = new SbV3(sbV6.x * grow, sbV6.y * grow, sbV6.z * grow);
-			sbV7 = new SbV3(sbV7.x * grow, sbV7.y * grow, sbV7.z * grow);
-		}
 		float num5 = sbV2.x - sbV.x;
 		float num6 = sbV2.y - sbV.y;
 		float num7 = sbV2.z - sbV.z;
@@ -693,10 +647,6 @@ internal sealed class SbVolumeCore
 		double num98 = (double)num4 * ((double)num52 * num86 + (double)num53 * num87);
 		double num99 = (double)num4 * ((double)num54 * num86 + (double)num55 * num87);
 		double num100 = Math.Max(Math.Max(num88 * num88 + num89 * num89 + num90 * num90, num91 * num91 + num92 * num92 + num93 * num93), Math.Max(num94 * num94 + num95 * num95 + num96 * num96, num97 * num97 + num98 * num98 + num99 * num99));
-		if (t.TrustRadius <= 0f)
-		{
-			t.TrustRadius = 0.4f * (float)Math.Pow(t.Volume, 1.0 / 3.0);
-		}
 		double num101 = t.TrustRadius;
 		double num102 = 1.0 / Math.Sqrt(1.0 + num100 / (num101 * num101));
 		if (!double.IsNaN(num102) && !double.IsInfinity(num100))
@@ -735,6 +685,10 @@ internal sealed class SbVolumeCore
 
 	internal void Advance(float dt, float mu, float lambda, float viscosity, float inertia, int iterations)
 	{
+		int grid = GridSteps;
+		float inputSpan = InputSpan;
+		GridSteps = 0;
+		InputSpan = 0f;
 		if (!Ready)
 		{
 			Reset();
@@ -749,9 +703,12 @@ internal sealed class SbVolumeCore
 			{
 				iterations = Math.Max(iterations, 4);
 			}
-			float num = Math.Min(0.1f, dt);
-			float num2 = 1f - (float)Math.Exp((0f - dt) / Math.Max(0.001f, InputResponseTime));
-			float num3 = 1f / dt;
+			// The caller bounds the span (SbVolume.GridSteps).
+			float num = Math.Min(SbClock.LongestSpan, dt);
+			float inSpan = ((inputSpan > 0f) ? inputSpan : dt);
+			float num2 = 1f - (float)Math.Exp((0f - inSpan) / Math.Max(0.001f, InputResponseTime));
+			float num3 = 1f / inSpan;
+			float accelOver = 1f / dt;
 			SbV3 axisX = AxisX;
 			SbV3 axisZ = AxisZ;
 			float inputPeak = 0f;
@@ -775,13 +732,13 @@ internal sealed class SbVolumeCore
 					float num7 = reference.x + (num4 - reference.x) * num2;
 					float num8 = reference.y + (num5 - reference.y) * num2;
 					float num9 = reference.z + (num6 - reference.z) * num2;
-					float num10 = (num7 - reference.x) * num3;
-					float num11 = (num8 - reference.y) * num3;
-					float num12 = (num9 - reference.z) * num3;
+					float num10 = (num7 - reference.x) * accelOver;
+					float num11 = (num8 - reference.y) * accelOver;
+					float num12 = (num9 - reference.z) * accelOver;
 					float num13 = num10 * axisX.x + num11 * axisX.y + num12 * axisX.z;
 					float num14 = num10 * axisZ.x + num11 * axisZ.y + num12 * axisZ.z;
 					float num15 = num13 * (Sway - 1f);
-					float num16 = num14 * (((num14 < 0f) ? Stretch : Squash) - 1f);
+					float num16 = num14 * (((num14 < 0f) ? 1f : Squash) - 1f);
 					Acceleration[j].x = (num10 + axisX.x * num15 + axisZ.x * num16) * InputForceScale;
 					Acceleration[j].y = (num11 + axisX.y * num15 + axisZ.y * num16) * InputForceScale;
 					Acceleration[j].z = (num12 + axisX.z * num15 + axisZ.z * num16) * InputForceScale;
@@ -793,11 +750,7 @@ internal sealed class SbVolumeCore
 				}
 			}
 			InputPeak = (float)Math.Sqrt(inputPeak);
-			bool flag = !AllowSleep;
-			if (ExternalAwake && ExternalForces != null)
-			{
-				flag = true;
-			}
+			bool flag = false;
 			int num17 = 0;
 			while (!flag && num17 < X.Length)
 			{
@@ -819,9 +772,6 @@ internal sealed class SbVolumeCore
 				Diagnose();
 				return;
 			}
-			long timestamp = Stopwatch.GetTimestamp();
-			long num18 = 0L;
-			long num19 = 0L;
 			if (FiberHardening > 0f)
 			{
 				for (int l = 0; l < X.Length; l++)
@@ -830,11 +780,8 @@ internal sealed class SbVolumeCore
 				}
 			}
 			float num20 = SbPerfTune.VolumeRate(SimulationHz);
-			if (ExternalHz > num20 && ExternalAwake && ExternalForces != null)
-			{
-				num20 = ExternalHz;
-			}
-			Steps = CappedSteps(num, num20);
+			float gridRate = Math.Max(30f, num20);
+			Steps = grid * Math.Max(1, (int)Math.Ceiling(num20 / gridRate - 0.001f));
 			float num21 = num / (float)Steps;
 			float num22 = (float)Math.Exp((0f - num21) * (Drag + Math.Max(0f, SettleRate)));
 			for (int num23 = 0; num23 < Steps; num23++)
@@ -865,12 +812,6 @@ internal sealed class SbVolumeCore
 				float num31 = 1f + num27;
 				float num32 = inertia * num28;
 				float num33 = num22 * num29;
-				SbV3 gravityDirection = GravityDirection;
-				bool flag2 = ExternalAwake && ExternalForces != null && ExternalAcceleration != null && ExternalAcceleration.Length == X.Length;
-				if (flag2)
-				{
-					ExternalForces(num28);
-				}
 				for (int m = 0; m < X.Length; m++)
 				{
 					OldQ[m] = Q[m];
@@ -889,19 +830,6 @@ internal sealed class SbVolumeCore
 					reference3.x = (reference3.x * num31 - historyVelocity[m].x * num27 - Acceleration[m].x * num32) * num33;
 					reference3.y = (reference3.y * num31 - historyVelocity[m].y * num27 - Acceleration[m].y * num32) * num33;
 					reference3.z = (reference3.z * num31 - historyVelocity[m].z * num27 - Acceleration[m].z * num32) * num33;
-					float num34 = 0f - (reference3.x * gravityDirection.x + reference3.y * gravityDirection.y + reference3.z * gravityDirection.z);
-					if (num34 > 0f && RecoilLoss > 0f)
-					{
-						float num35 = 1f - (float)Math.Exp((0f - num21) * 7f * RecoilLoss * num34 / (num34 + 0.08f));
-						reference3 += gravityDirection * (num34 * num35);
-					}
-					if (flag2)
-					{
-						SbV3 sbV4 = ExternalAcceleration[m];
-						reference3.x += sbV4.x * num28;
-						reference3.y += sbV4.y * num28;
-						reference3.z += sbV4.z * num28;
-					}
 					X[m].x = Rest[m].x + reference2.x + reference3.x * num28;
 					X[m].y = Rest[m].y + reference2.y + reference3.y * num28;
 					X[m].z = Rest[m].z + reference2.z + reference3.z * num28;
@@ -928,7 +856,6 @@ internal sealed class SbVolumeCore
 				for (int num37 = 0; num37 < iterations; num37++)
 				{
 					float lambda2 = ((LocalBulk > 0f) ? LocalBulk : (mu * 8f));
-					long timestamp2 = Stopwatch.GetTimestamp();
 					if (((num23 + num37) & 1) == 0)
 					{
 						for (int num38 = 0; num38 < Tets.Length; num38++)
@@ -943,8 +870,6 @@ internal sealed class SbVolumeCore
 							Project(ref Tets[num39], X, InvMass, mu, lambda2, num30, Hardening);
 						}
 					}
-					long timestamp3 = Stopwatch.GetTimestamp();
-					num18 += timestamp3 - timestamp2;
 					if (StructuredSupport != null)
 					{
 						StructuredSupport(num30);
@@ -980,11 +905,6 @@ internal sealed class SbVolumeCore
 							ProjectCellVolume(num40, lambda, num30);
 						}
 					}
-					if (Contacts != null)
-					{
-						Contacts(num21);
-					}
-					num19 += Stopwatch.GetTimestamp() - timestamp3;
 				}
 				ProtectOrientation(32);
 				if (EndElasticity != null)
@@ -1022,8 +942,6 @@ internal sealed class SbVolumeCore
 				DampLargeMotion(num21, inertia, num28, baseIntegrated: true);
 			}
 			Diagnose();
-			double num48 = 1000.0 / (double)Stopwatch.Frequency;
-			RestMs = (float)((double)(Stopwatch.GetTimestamp() - timestamp - num18 - num19) * num48);
 		}
 	}
 
@@ -1160,7 +1078,7 @@ internal sealed class SbVolumeCore
 				float num10 = reference5.x - reference2.x;
 				float num11 = reference5.y - reference2.y;
 				float num12 = reference5.z - reference2.z;
-				float num13 = reference.Sign / (6f * Math.Max(reference.Volume, reference.GuardVolume));
+				float num13 = reference.Sign / (6f * reference.Volume);
 				float num14 = (num4 * (num8 * num12 - num9 * num11) + num5 * (num9 * num10 - num7 * num12) + num6 * (num7 * num11 - num8 * num10)) * num13;
 				if (!(num14 >= 0.28f))
 				{
@@ -1207,7 +1125,7 @@ internal sealed class SbVolumeCore
 			SbV3 a = X[reference.B] - X[reference.A];
 			SbV3 a2 = X[reference.C] - X[reference.A];
 			SbV3 b = X[reference.D] - X[reference.A];
-			if (reference.Sign * SbV3.Dot(a, SbV3.Cross(a2, b)) < 0.6f * Math.Max(reference.Volume, reference.GuardVolume))
+			if (reference.Sign * SbV3.Dot(a, SbV3.Cross(a2, b)) < 0.6f * reference.Volume)
 			{
 				return true;
 			}
@@ -1280,7 +1198,6 @@ internal sealed class SbVolumeCore
 
 	internal void DampLargeMotion(float h, float inertia = 0f, float lossStep = -1f, bool baseIntegrated = false)
 	{
-		LastNonlinearDrag = 0f;
 		if (LargeMotionDamping <= 0f && SupportHz <= 0f)
 		{
 			return;
@@ -1329,9 +1246,9 @@ internal sealed class SbVolumeCore
 			double num21 = num20 / (num20 + 0.2 * (double)Math.Max(1f, ModalOmega) * ((double)a.Sqr + 0.0004) + 1E-12);
 			InputActivity += (float)((num21 - (double)InputActivity) * (1.0 - Math.Exp((double)(0f - h) / ((num21 > (double)InputActivity) ? 0.035 : 0.12))));
 			double num22 = (WorkAwareDamping ? (0.16 + 0.84 * (double)InputActivity) : 1.0);
-			LastNonlinearDrag = ((SupportHz > 0f) ? ((float)((double)((ModalDecayRate >= 0f) ? 0f : (2f * ModalOmega * ModalDamping)) + (double)(ModalOmega * LargeMotionDamping * LargeMotionDamping) * num22 * num18 / (1.0 + num18))) : ((float)((double)(140f * LargeMotionDamping) * num15 * num19 / (1.0 + num19))));
+			float lastNonlinearDrag = ((SupportHz > 0f) ? ((float)((double)((ModalDecayRate >= 0f) ? 0f : (2f * ModalOmega * ModalDamping)) + (double)(ModalOmega * LargeMotionDamping * LargeMotionDamping) * num22 * num18 / (1.0 + num18))) : ((float)((double)(140f * LargeMotionDamping) * num15 * num19 / (1.0 + num19))));
 			float num23 = ((lossStep > 0f) ? lossStep : h);
-			float num24 = 1f - (float)Math.Exp((0f - num23) * LastNonlinearDrag);
+			float num24 = 1f - (float)Math.Exp((0f - num23) * lastNonlinearDrag);
 			float num25 = ((ModalDecayRate >= 0f && !baseIntegrated) ? ((float)Math.Exp((0f - num23) * ModalDecayRate)) : 1f);
 			for (int j = 0; j < Velocity.Length; j++)
 			{
@@ -1342,6 +1259,58 @@ internal sealed class SbVolumeCore
 				reference.z = (reference.z - a.z * num26) * num25;
 			}
 		}
+	}
+
+	/// <summary>
+	/// The cage's volume with every node moved off its rest by disp and, on
+	/// top of that, by extra (null = by disp alone).
+	/// </summary>
+	internal double VolumeOf(SbV3[] disp, SbV3[] extra)
+	{
+		double num = 0.0;
+		SbV3 sbV = MovedAt(0, disp, extra);
+		for (int i = 0; i < boundary.Length; i += 3)
+		{
+			SbV3 sbV2 = MovedAt(boundary[i], disp, extra);
+			SbV3 sbV3 = MovedAt(boundary[i + 1], disp, extra);
+			SbV3 sbV4 = MovedAt(boundary[i + 2], disp, extra);
+			double num2 = sbV2.x - sbV.x;
+			double num3 = sbV2.y - sbV.y;
+			double num4 = sbV2.z - sbV.z;
+			double num5 = sbV3.x - sbV.x;
+			double num6 = sbV3.y - sbV.y;
+			double num7 = sbV3.z - sbV.z;
+			double num8 = sbV4.x - sbV.x;
+			double num9 = sbV4.y - sbV.y;
+			double num10 = sbV4.z - sbV.z;
+			num += (num2 * (num6 * num10 - num7 * num9) + num3 * (num7 * num8 - num5 * num10) + num4 * (num5 * num9 - num6 * num8)) / 6.0;
+		}
+		return num;
+	}
+
+	/// <summary>Where VolumeOf has node i.</summary>
+	private SbV3 MovedAt(int i, SbV3[] disp, SbV3[] extra)
+	{
+		SbV3 result = Rest[i] + disp[i];
+		if (extra != null)
+		{
+			result += extra[i];
+		}
+		return result;
+	}
+
+	/// <summary>A free node's way out from the line through origin: where
+	/// it stands off that line, measured in the planes across 'along' (lean
+	/// = the line's direction with 1 along 'along'). None for a pinned
+	/// node.</summary>
+	internal SbV3 SpreadOf(int i, SbV3 origin, SbV3 along, SbV3 lean)
+	{
+		if (Pinned[i])
+		{
+			return default(SbV3);
+		}
+		SbV3 sbV = Rest[i] - origin;
+		return sbV - lean * SbV3.Dot(sbV, along);
 	}
 
 	internal float MeasureVolume()
@@ -1413,24 +1382,6 @@ internal sealed class SbVolumeCore
 		}
 		double num23 = ZoneVolume / (bulk * h * h);
 		double num24 = num23;
-		float[] zoneWeight = ZoneWeight;
-		if (zoneWeight != null && zoneWeight.Length == X.Length)
-		{
-			for (int j = 0; j < X.Length; j++)
-			{
-				num24 += (double)((geometric ? ((float)((!Pinned[j]) ? 1 : 0)) : InvMass[j]) * zoneWeight[j] * zoneGradient[j].Sqr);
-			}
-			if (!(num24 < 1E-20))
-			{
-				double num25 = (0.0 - (num - (double)ZoneVolume) - num23 * zoneLambda) / num24;
-				zoneLambda += num25;
-				for (int k = 0; k < X.Length; k++)
-				{
-					X[k] += zoneGradient[k] * (float)((double)((geometric ? ((float)((!Pinned[k]) ? 1 : 0)) : InvMass[k]) * zoneWeight[k]) * num25);
-				}
-			}
-			return;
-		}
 		for (int l = 0; l < X.Length; l++)
 		{
 			num24 += (double)((geometric ? ((float)((!Pinned[l]) ? 1 : 0)) : InvMass[l]) * zoneGradient[l].Sqr);
@@ -1516,17 +1467,7 @@ internal sealed class SbVolumeCore
 	internal void Diagnose()
 	{
 		MinJ = float.MaxValue;
-		MaxJ = float.MinValue;
 		Inverted = 0;
-		MaxDisplacement = 0f;
-		MaxSpeed = 0f;
-		for (int i = 0; i < Q.Length; i++)
-		{
-			SbV3 sbV = Q[i];
-			SbV3 sbV2 = Velocity[i];
-			MaxDisplacement = Math.Max(MaxDisplacement, (float)Math.Sqrt(sbV.x * sbV.x + sbV.y * sbV.y + sbV.z * sbV.z));
-			MaxSpeed = Math.Max(MaxSpeed, (float)Math.Sqrt(sbV2.x * sbV2.x + sbV2.y * sbV2.y + sbV2.z * sbV2.z));
-		}
 		for (int j = 0; j < Tets.Length; j++)
 		{
 			ref Tet reference = ref Tets[j];
@@ -1545,7 +1486,6 @@ internal sealed class SbVolumeCore
 			float num9 = sbV6.z - sbV3.z;
 			float num10 = (num * (num5 * num9 - num6 * num8) + num2 * (num6 * num7 - num4 * num9) + num3 * (num4 * num8 - num5 * num7)) * reference.Sign / (6f * reference.Volume);
 			MinJ = Math.Min(MinJ, num10);
-			MaxJ = Math.Max(MaxJ, num10);
 			if (num10 <= 0f)
 			{
 				Inverted++;

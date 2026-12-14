@@ -95,6 +95,15 @@ internal static class IejKit
 		}
 	}
 
+	/// <summary>A small tip beside the mouse while it rests on r.</summary>
+	internal static void TipAtCursor(Rect r, string text)
+	{
+		if (Repaint && text != null && MfTheme.IsHover(r))
+		{
+			MfTheme.TipAtCursor(r, text);
+		}
+	}
+
 	// ------------------------------------------------------------------
 	// Pictograms
 	// ------------------------------------------------------------------
@@ -423,6 +432,7 @@ internal static class IejKit
 			else
 			{
 				GUIUtility.hotControl = id;
+				MfTheme.WindowHot = id;
 				if (Mathf.Abs(e.mousePosition.x - kx) > S(9f))
 				{
 					value = Mathf.Lerp(min, max, Mathf.Clamp01((e.mousePosition.x - track.x) / track.width));

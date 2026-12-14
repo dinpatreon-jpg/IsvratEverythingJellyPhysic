@@ -50,17 +50,11 @@ internal sealed class SbContactParams
 
 	internal static readonly SbContactParams Standard = new SbContactParams();
 
-	internal float SoftForceMaxGain = 30f;
-
 	internal float SoftExitGain = 0.8f;
-
-	internal float SoftExitFreeMm = 15f;
 
 	internal float SoftFocus = 0.3f;
 
 	internal float CoupleSquash = 0.6f;
-
-	internal float ShapeHold = 1f;
 
 	internal float NeedDownMs = 30f;
 
@@ -78,23 +72,23 @@ internal sealed class SbContactParams
 
 	internal int NeedSmooth = 10;
 
-	internal float Deep = 0.46f;
+	internal float Deep = 0.62f;
 
-	internal float VolumeWidthMm = 40f;
+	internal float VolumeWidthMm = 22f;
 
-	internal float VolumeSolid = 0.5f;
+	internal float VolumeSolid = 0.25f;
 
 	internal float VolumeSlope = 0.6f;
 
 	internal float VolumeSmoothMm = 12f;
 
-	internal float VolumeLocalMl = 100f;
+	internal float VolumeLocalMl = 200f;
 
 	internal float SqueezeOut = 1f;
 
 	internal float FarFullness;
 
-	internal float RiseFinger = 1.5f;
+	internal float RiseFinger = 2f;
 
 	internal float RiseFingerMm = 9f;
 
@@ -227,6 +221,19 @@ internal sealed class SbContactParams
 			p.ArmPass = v;
 		})
 	};
+
+	/// <summary>The field saved under this key, or null.</summary>
+	internal static Field Find(string key)
+	{
+		foreach (Field field in Fields)
+		{
+			if (field.Key == key)
+			{
+				return field;
+			}
+		}
+		return null;
+	}
 
 	internal void CopyFrom(SbContactParams o)
 	{

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace HS2Studio.SoftBody;
@@ -30,6 +31,8 @@ internal sealed class SbCapsuleSnapshot
 	internal readonly SbSurfaceSnapshot Surfaces = new SbSurfaceSnapshot();
 
 	private Collider[] _src = new Collider[0];
+
+	private readonly List<SbContactSurfaceRig.Frame> frameCopies = new List<SbContactSurfaceRig.Frame>();
 
 	private Vector3[] _prevP0 = new Vector3[0];
 
@@ -75,10 +78,19 @@ internal sealed class SbCapsuleSnapshot
 		Array.Copy(src.IsHand, IsHand, count);
 		Array.Copy(src.Mask, Mask, count);
 		Array.Copy(src.Half, Half, count);
+		// The job reads its own copy of each surface frame: a rig's frames
+		// are a ring of three written in place, and a job may still run
+		// three frames on (FrameRateFirst) while other characters capture.
 		Surfaces.Begin();
 		for (int i = 0; i < src.Surfaces.Frames.Count; i++)
 		{
-			Surfaces.Add(src.Surfaces.Frames[i], src.Surfaces.Own[i]);
+			if (frameCopies.Count <= i)
+			{
+				frameCopies.Add(new SbContactSurfaceRig.Frame());
+			}
+			SbContactSurfaceRig.Frame copy = frameCopies[i];
+			copy.CopyFrom(src.Surfaces.Frames[i]);
+			Surfaces.Add(copy, src.Surfaces.Own[i]);
 		}
 		Surfaces.Objects = src.Surfaces.Objects;
 		Surfaces.Receiver = src.Surfaces.Receiver;

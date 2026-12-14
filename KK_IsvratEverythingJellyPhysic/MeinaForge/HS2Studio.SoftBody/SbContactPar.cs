@@ -7,8 +7,6 @@ internal sealed class SbContactPar
 {
 	internal static int Helpers = 2;
 
-	internal static int Chunk = 8;
-
 	internal static int SpinLimit = 200;
 
 	private static readonly SbContactPar[] teams = new SbContactPar[4];
@@ -132,11 +130,6 @@ internal sealed class SbContactPar
 		{
 			wake[i].Set();
 		}
-	}
-
-	internal static void For(SbContactPar p, int a, int b, Action<int, int, int> body)
-	{
-		For(p, a, b, Chunk, body);
 	}
 
 	internal static void For(SbContactPar p, int a, int b, int size, Action<int, int, int> body)

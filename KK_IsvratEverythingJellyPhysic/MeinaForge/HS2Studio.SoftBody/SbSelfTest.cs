@@ -24,15 +24,75 @@ namespace HS2Studio.SoftBody;
 ///   area A on|off          - area power (quick panel path)
 ///   master on|off          - the character's power switch
 ///   everyone               - "Apply to everyone" from the first character
+///   contact on|off         - Contact (bodies press each other through the bone zones)
+///   soft ZONE on|off       - a zone's Soft contact (mune, siri, thigh, belly), every character
+///   latdump [KEY]          - every node of a lattice as CSV (SelfTest\latdump_KEY.csv)
+///   tune latgrav V         - scale the lattices' gravity load (1 in use), like tune latgain
+///   tune latlock V         - the lattices' hardening read per substep (0.15 in use; 1 = afresh)
+///   latwave KEY NODE [S]   - one node at every phase of S substeps as CSV (SelfTest\latwave_KEY_NODE.csv)
 /// The report lines start with "[IsvratJelly][selftest]".
 /// </summary>
 internal static class SbSelfTest
 {
+	internal struct QuietState
+	{
+		internal float Speed, Drive, SpeedMax, ShiftMin, ShiftMax, ChangeMin, ChangeMax;
+
+		internal int FleshRest;
+
+		internal int[] Still;
+		internal int Frames, AsleepFrames, QuietFrames;
+		internal int[] Why;
+	}
+
+	private static void NoteQuiet(Acc acc, string name, float speedRatio, float driveRatio, bool asleep, int why = -1, SbVolume breast = null)
+	{
+		QuietState q;
+		if (!acc.Quiet.TryGetValue(name, out q)) { q = new QuietState { Speed = float.MaxValue, Drive = float.MaxValue, ShiftMin = float.MaxValue, ShiftMax = -1f, ChangeMin = float.MaxValue, ChangeMax = -1f, Why = new int[8], Still = new int[8] }; }
+		if (breast != null)
+		{
+			q.ShiftMin = Math.Min(q.ShiftMin, breast.ContactShiftMm);
+			q.ShiftMax = Math.Max(q.ShiftMax, breast.ContactShiftMm);
+			float change = breast.ContactChangeMm;
+			if (change >= 0f && !asleep)
+			{
+				q.ChangeMin = Math.Min(q.ChangeMin, change);
+				q.ChangeMax = Math.Max(q.ChangeMax, change);
+			}
+			if (breast.CageRest)
+			{
+				q.FleshRest++;
+			}
+			if (!asleep && breast.StillWhy > 0 && breast.StillWhy < q.Still.Length)
+			{
+				q.Still[breast.StillWhy]++;
+			}
+		}
+		q.Speed = Math.Min(q.Speed, speedRatio);
+		q.SpeedMax = Math.Max(q.SpeedMax, speedRatio);
+		q.Drive = Math.Min(q.Drive, driveRatio);
+		q.Frames++;
+		if (asleep) q.AsleepFrames++;
+		if (speedRatio < 1f && driveRatio < 1f) q.QuietFrames++;
+		if (why >= 0 && why < 8) q.Why[why]++;
+		acc.Quiet[name] = q;
+	}
+
 	private sealed class Acc
 	{
 		internal readonly float[] ZonePeak = new float[Jiggle.GroupCount];
 
+		/// <summary>Per hinge zone, the largest angle a drawn joint still sat
+		/// behind its straight line, degrees.</summary>
+		internal readonly float[] HingeBack = new float[Jiggle.GroupCount];
+
 		internal readonly Dictionary<string, float> RegionPeak = new Dictionary<string, float>();
+
+		/// <summary>Per garment, the largest motion its follow gave it, mm.</summary>
+		internal readonly Dictionary<SkinnedMeshRenderer, float> GarmentPeak = new Dictionary<SkinnedMeshRenderer, float>();
+
+		/// <summary>The most skin vertices held under the garments in a frame.</summary>
+		internal int HeldPeak;
 
 		/// <summary>Per part, the largest motion along each mesh axis (x side,
 		/// y up, z forward), mm.</summary>
@@ -57,6 +117,11 @@ internal static class SbSelfTest
 		/// vertex, both the largest over the report, mm. Triangles show up here.</summary>
 		internal readonly Dictionary<string, Vector2> RegionRough = new Dictionary<string, Vector2>();
 
+		/// <summary>SbPerfProbe at the report's start.</summary>
+		internal double[] LatStart;
+
+		internal double[] VolStart;
+
 		/// <summary>Per part / per bone zone, the mean displacement each frame
 		/// (mm), for the swing rate.</summary>
 		internal readonly Dictionary<string, List<Vector3>> Trace = new Dictionary<string, List<Vector3>>();
@@ -73,18 +138,23 @@ internal static class SbSelfTest
 
 		internal int Lattices;
 
-		/// <summary>Eyes and pupil: the largest pupil drive (0..1), drawn
-		/// eye offset (share of its ceiling), pupil size change and squash, and
-		/// how far the eye texture scale really moved from its base.</summary>
+		/// <summary>Per mesh part, how close it came to resting over the
+		/// window (NoteQuiet).</summary>
+		internal readonly Dictionary<string, QuietState> Quiet = new Dictionary<string, QuietState>();
+
+		/// <summary>Eyes and pupil: the largest eye speed gauge (0..1), drawn
+		/// eye offset (share of its ceiling), the pupil's squeeze along the eyes'
+		/// way and bulge across it, and how far the eye texture scale really
+		/// moved from its base.</summary>
 		internal float EyeWob;
+
+		internal float EyeWobSum;
 
 		internal float EyeUv;
 
-		internal float PulseUp;
+		internal float Squeeze;
 
-		internal float PulseDown;
-
-		internal float Squash;
+		internal float Bulge;
 
 		internal float TexScale;
 
@@ -108,7 +178,49 @@ internal static class SbSelfTest
 		internal readonly Dictionary<SbSkinRegion, double> RegStart = new Dictionary<SbSkinRegion, double>();
 
 		internal readonly Dictionary<SbSkinRegion, int> RegStartN = new Dictionary<SbSkinRegion, int>();
+
+		/// <summary>Zigzag: a vertex or a bone whose frame-to-frame motion
+		/// reverses two frames running by more than ZigMm each way - the
+		/// flicker after a stop that a centroid trace averages away. Per
+		/// part: frames where enough vertices did it, and the largest
+		/// reversal (mm); per bone zone the same.</summary>
+		internal readonly Dictionary<string, Vector3[]> VertPrev = new Dictionary<string, Vector3[]>();
+
+		internal readonly Dictionary<string, Vector3[]> VertPrev2 = new Dictionary<string, Vector3[]>();
+
+		internal readonly Dictionary<string, int> VertFrames = new Dictionary<string, int>();
+
+		internal readonly Dictionary<string, Vector2> Zig = new Dictionary<string, Vector2>();
+
+		internal readonly Dictionary<BellyThighPhysicsController.JiggleBone, Vector3> BonePrev = new Dictionary<BellyThighPhysicsController.JiggleBone, Vector3>();
+
+		internal readonly Dictionary<BellyThighPhysicsController.JiggleBone, Vector3> BonePrev2 = new Dictionary<BellyThighPhysicsController.JiggleBone, Vector3>();
+
+		internal readonly int[] ZoneZigFrames = new int[Jiggle.GroupCount];
+
+		/// <summary>The traced bone's (tracebone NAME) first target, world.</summary>
+		internal Vector3 TraceT0;
+
+		internal bool HasTraceT0;
+
+		internal readonly float[] ZoneZigAmp = new float[Jiggle.GroupCount];
 	}
+
+	/// <summary>The zigzag detector's step, mm, each way.</summary>
+	internal static float ZigMm = 0.15f;
+
+	/// <summary>Body mesh vertices are in metres: their deltas read in mm
+	/// with this (the lattice works in its own scaled units; its factor
+	/// applied here would read every mesh figure ten times too small).</summary>
+	private const float MeshMm = 1000f;
+
+	/// <summary>tracebone NAME: one positional bone traced frame by frame
+	/// (dumptrace b / bRaw / bT / bB / bP): its drawn offset in character
+	/// axes (mm), its free state's distance from the target and gain, the
+	/// target's drift from the report's first frame (mm), the rest pose's
+	/// drift from the scan anchor (local, mm) and the particle's offset
+	/// from the target in character axes (mm).</summary>
+	internal static string TraceBone = "cf_s_elbo_L";
 
 	internal static readonly string[] PerfKeys = new string[22] { "LU", "sk", "ch", "mo", "sh", "xf", "nr", "wr", "cl", "jw", "fixed", "steps", "job", "jobs", "apply", "frames", "jq", "jsk", "jsv", "jmp", "abody", "acloth" };
 
@@ -130,11 +242,158 @@ internal static class SbSelfTest
 
 	private static int _sampleTotal;
 
+	private static string _driveKey;
+
+	private static int _driveLeft;
+
+	private static StringBuilder _drive;
+
+	private static int _driveFrame;
+
+	private static SbLowerTissue _waveLt;
+
+	private static string _waveKey;
+
+	/// <summary>skinrec: the part recorded, the frames left and done, and
+	/// the open file.</summary>
+	private static string _recKey;
+
+	private static int _recLeft;
+
+	private static int _recFrames;
+
+	private static System.IO.BinaryWriter _rec;
+
+	private static string _recPath;
+
+	private static void RecClose(string why)
+	{
+		if (_rec != null)
+		{
+			_rec.Close();
+			_rec = null;
+		}
+		_recLeft = 0;
+		Log("skinrec " + _recKey + ": " + _recFrames + " frames -> " + _recPath + why);
+	}
+
+	/// <summary>skinrec: one frame of a lattice part, raw - the frame time,
+	/// the lattice's state (SbLowerTissue.RecState) and every skin vertex's
+	/// displacement, mm.</summary>
+	private static void RecSample()
+	{
+		foreach (KeyValuePair<SbChara, BellyThighPhysicsController> it in Chars())
+		{
+			SbChara key = it.Key;
+			if (key == null || key.BodySmr == null)
+			{
+				continue;
+			}
+			SbSkinApplier applier = SbSkin.GetApplier(key.BodySmr);
+			SbOriginalMeshData original = SbSoft.GetOriginal(key.BodySmr);
+			if (applier == null || original == null || applier.WorkVerts == null || original.BaseVertices == null)
+			{
+				continue;
+			}
+			for (int j = 0; j < key.LowerRegions.Count; j++)
+			{
+				SbSkinRegion r = key.LowerRegions[j];
+				if (r == null || r.LowerTissue == null || r.Bulk == null || r.VertIdx == null || r.Bulk.GroupKey != _recKey)
+				{
+					continue;
+				}
+				Vector3[] wv = applier.WorkVerts;
+				Vector3[] bv = original.BaseVertices;
+				int[] vi = r.VertIdx;
+				if (_rec == null)
+				{
+					_recPath = OutFile("skinrec_" + _recKey, ".bin");
+					_rec = new System.IO.BinaryWriter(System.IO.File.Create(_recPath));
+					_rec.Write(0x52434B53);
+					r.LowerTissue.RecHeader(_rec);
+					_rec.Write(vi.Length);
+					for (int q = 0; q < vi.Length; q++)
+					{
+						int g = vi[q];
+						Vector3 p = (g >= 0 && g < bv.Length) ? bv[g] : Vector3.zero;
+						_rec.Write(g);
+						_rec.Write(p.x);
+						_rec.Write(p.y);
+						_rec.Write(p.z);
+					}
+				}
+				_rec.Write(Time.deltaTime);
+				r.LowerTissue.RecState(_rec);
+				for (int q = 0; q < vi.Length; q++)
+				{
+					int g = vi[q];
+					Vector3 d = (g >= 0 && g < bv.Length && g < wv.Length) ? ((wv[g] - bv[g]) * MeshMm) : Vector3.zero;
+					_rec.Write(d.x);
+					_rec.Write(d.y);
+					_rec.Write(d.z);
+				}
+				_recFrames++;
+				if (--_recLeft == 0)
+				{
+					RecClose("");
+				}
+				return;
+			}
+		}
+		RecClose(" (no such lattice part)");
+	}
+
+	private static void DriveSample()
+	{
+		foreach (KeyValuePair<SbChara, BellyThighPhysicsController> it in Chars())
+		{
+			if (it.Key == null)
+			{
+				continue;
+			}
+			for (int j = 0; j < it.Key.LowerRegions.Count; j++)
+			{
+				SbSkinRegion r = it.Key.LowerRegions[j];
+				if (r == null || r.LowerTissue == null || r.Bulk == null || r.Bulk.GroupKey != _driveKey)
+				{
+					continue;
+				}
+				SbLowerTissue lt = r.LowerTissue;
+				_drive.Append(_driveFrame++).Append(',')
+					.Append((Time.deltaTime * 1000f).ToString("F2", CultureInfo.InvariantCulture)).Append(',')
+					.Append((lt.LastDt * 1000f).ToString("F2", CultureInfo.InvariantCulture)).Append(',')
+					.Append(lt.Steps).Append(',')
+					.Append(lt.MaxAccel().ToString("F3", CultureInfo.InvariantCulture)).Append(',')
+					.Append(lt.MaxSpeed.ToString("F4", CultureInfo.InvariantCulture)).Append(',')
+					.Append(lt.LastIntensity.ToString("F3", CultureInfo.InvariantCulture)).Append(',')
+					.Append((lt.LastSub * 1000f).ToString("F2", CultureInfo.InvariantCulture)).Append('\n');
+				if (--_driveLeft == 0)
+				{
+					string outFile = OutFile("latdrive_" + _driveKey, ".csv");
+					System.IO.File.WriteAllText(outFile, _drive.ToString());
+					Log("latdrive " + _driveKey + ": " + _driveFrame + " frames -> " + outFile);
+					_driveFrame = 0;
+					_drive = null;
+				}
+				return;
+			}
+		}
+		_driveLeft = 0;
+		_drive = null;
+		Log("latdrive: no lattice " + _driveKey);
+	}
+
 	private static readonly Dictionary<SbChara, Acc> _acc = new Dictionary<SbChara, Acc>();
 
-	internal const string Help = "Self-test commands (see SbSelfTest.cs): state; report 120; level 1; gain 0 0.5; zone 18 off; master on; everyone. Read the results in the BepInEx log ([IsvratJelly][selftest]).";
+	internal const string Help = "Self-test commands, separated by ; - each runs once, only while Debug mode (log) is on, and the entry clears itself: state; report 120; level 1; gain 0 0.5; zone 18 off; master on; everyone. The results are in the BepInEx log ([IsvratJelly][selftest]).";
 
 	private static bool _clear;
+
+	/// <summary>The frame rate cap and vsync before the first fps command
+	/// (-1: none given yet).</summary>
+	private static int _vsyncWas = -1;
+
+	private static int _fpsWas = -1;
 
 	internal static void Bind(ConfigEntry<string> entry)
 	{
@@ -204,6 +463,30 @@ internal static class SbSelfTest
 				_sampleLeft = 0;
 				return;
 			}
+			if (_driveLeft > 0 || _recLeft > 0 || _sampleLeft > 0)
+			{
+				// A sample reads the body the next frame shows. The job that
+				// writes it may still run at this point of the frame, and the
+				// skin held under the garments is its last step.
+				SbSkin.JoinPipelinedJobs();
+			}
+			if (_driveLeft > 0)
+			{
+				DriveSample();
+			}
+			if (_recLeft > 0)
+			{
+				RecSample();
+			}
+			if (_waveLt != null && _waveLt.Wave != null && _waveLt.WaveLeft <= 0)
+			{
+				string wavePath = OutFile("latwave_" + _waveKey + "_" + _waveLt.WaveNode, ".csv");
+				System.IO.File.WriteAllText(wavePath, _waveLt.Wave.ToString());
+				Log("latwave " + _waveKey + " node " + _waveLt.WaveNode + " -> " + wavePath);
+				_waveLt.Wave = null;
+				_waveLt.WaveNode = -1;
+				_waveLt = null;
+			}
 			if (_sampleLeft > 0)
 			{
 				Sample();
@@ -252,7 +535,7 @@ internal static class SbSelfTest
 			{
 				Log(State(item.Key, item.Value));
 			}
-			Log("flags: meshContact=" + SbMain.MeshContact + " self=" + SbMain.MeshContactSelf + " boneContact=" + (BellyThighPhysicsPlugin.BoneContact != null && BellyThighPhysicsPlugin.BoneContact.Value) + " skirts=" + SbMain.SkirtFollow + " accessories=" + SbMain.AccessoryFollow + " ikSwing=" + (BellyThighPhysicsPlugin.SwingIkJoints != null && BellyThighPhysicsPlugin.SwingIkJoints.Value) + " globalMesh=" + SbMain.GloballyEnabled + " globalBones=" + BellyThighPhysicsPlugin.Enabled.Value + " boneMs=" + JiggleDriver.SimMs.ToString("F2", CultureInfo.InvariantCulture));
+			Log("flags: meshContact=" + SbMain.MeshContact + " boneContact=" + (BellyThighPhysicsPlugin.BoneContact != null && BellyThighPhysicsPlugin.BoneContact.Value) + " skirts=" + SbMain.SkirtFollow + " accessories=" + SbMain.AccessoryFollow + " ikSwing=" + (BellyThighPhysicsPlugin.SwingIkJoints != null && BellyThighPhysicsPlugin.SwingIkJoints.Value) + " globalMesh=" + SbMain.GloballyEnabled + " globalBones=" + BellyThighPhysicsPlugin.Enabled.Value + " boneMs=" + JiggleDriver.SimMs.ToString("F2", CultureInfo.InvariantCulture));
 			break;
 		case "report":
 			_sampleTotal = (_sampleLeft = ((array.Length > 1) ? Mathf.Clamp(int.Parse(array[1], CultureInfo.InvariantCulture), 1, 3000) : 120));
@@ -270,7 +553,7 @@ internal static class SbSelfTest
 		case "gain":
 		{
 			int num = int.Parse(array[1], CultureInfo.InvariantCulture);
-			float num2 = float.Parse(array[2], CultureInfo.InvariantCulture);
+			float num2 = Mathf.Clamp(float.Parse(array[2], CultureInfo.InvariantCulture), 0f, BellyThighPhysicsController.GainTop);
 			foreach (KeyValuePair<SbChara, BellyThighPhysicsController> item3 in list)
 			{
 				if (!(item3.Value == null))
@@ -297,6 +580,45 @@ internal static class SbSelfTest
 			}
 			break;
 		}
+		case "contact":
+		{
+			// contact on|off: the Contact switch (bodies press each other
+			// through the bone zones), as the plugin window sets it.
+			bool on = array[1] == "on";
+			if (SbMain.CfgMeshContact != null)
+			{
+				SbMain.CfgMeshContact.Value = on;
+			}
+			if (BellyThighPhysicsPlugin.BoneContact != null)
+			{
+				BellyThighPhysicsPlugin.BoneContact.Value = on;
+			}
+			Log("contact " + (on ? "on" : "off"));
+			break;
+		}
+		case "soft":
+		{
+			// soft ZONE on|off: a zone's Soft contact (mune, siri, thigh,
+			// belly) on every character.
+			bool on = array[2] == "on";
+			foreach (KeyValuePair<SbChara, BellyThighPhysicsController> it in list)
+			{
+				SbGroupSettings g = array[1] switch
+				{
+					"mune" => it.Key.Mune,
+					"siri" => it.Key.Siri,
+					"thigh" => it.Key.Thigh,
+					"belly" => it.Key.Belly,
+					_ => null,
+				};
+				if (g != null)
+				{
+					g.ContactOn = on;
+				}
+			}
+			Log("soft " + array[1] + " " + (on ? "on" : "off"));
+			break;
+		}
 		case "master":
 		{
 			bool flag = array[1] == "on";
@@ -313,6 +635,226 @@ internal static class SbSelfTest
 		case "tune":
 			Log((array.Length > 2) ? SbPerfTune.Set(array[1], array[2]) : SbPerfTune.State());
 			break;
+		case "softrec":
+		{
+			// softrec DIR: every solve of the breasts' soft contact goes to
+			// DIR (soft_L.rec, soft_R.rec) - what it was given and what it
+			// answered; softrec off closes the files.
+			string rest = cmd.Trim();
+			rest = ((array.Length > 1 && array[1] != "off") ? rest.Substring(rest.IndexOf(' ') + 1).Trim() : null);
+			SbVolume.SoftRecordDir = rest;
+			Log("softrec " + (rest ?? "off"));
+			break;
+		}
+		case "tracebone":
+			TraceBone = array[1];
+			Log("tracebone " + TraceBone);
+			break;
+		case "latdrive":
+		{
+			// latdrive KEY [N]: N frames of a lattice's drive - frame dt, the
+			// dt it stepped with, substeps, its largest node acceleration and
+			// the fastest node's speed - as CSV, to see what shakes it.
+			_driveKey = array[1];
+			_driveLeft = (array.Length > 2) ? Mathf.Clamp(int.Parse(array[2], CultureInfo.InvariantCulture), 1, 3000) : 120;
+			_drive = new StringBuilder("frame,dt_ms,lat_dt_ms,steps,max_accel,max_speed,intensity,sub_ms\n");
+			Log("latdrive " + _driveKey + " " + _driveLeft);
+			break;
+		}
+		case "skinheld":
+		{
+			// skinheld: per worn garment, the skin held under it by body part
+			// (SbSkin.SkinHeldInfo).
+			foreach (KeyValuePair<SbChara, BellyThighPhysicsController> it in Chars())
+			{
+				if (it.Key == null || it.Key.BodySmr == null || it.Key.ClothSmrs == null)
+				{
+					continue;
+				}
+				foreach (SkinnedMeshRenderer garment in it.Key.ClothSmrs)
+				{
+					if (garment != null && garment.enabled)
+					{
+						Log("skinheld " + garment.name + ": " + SbSkin.SkinHeldInfo(it.Key.BodySmr, garment));
+					}
+				}
+			}
+			break;
+		}
+		case "clothrow":
+		{
+			// clothrow GARMENT V [V ...]: what moves these vertices of a garment
+			// this frame (SbSkin.ClothRowInfo).
+			foreach (KeyValuePair<SbChara, BellyThighPhysicsController> it in Chars())
+			{
+				if (it.Key == null || it.Key.BodySmr == null || it.Key.ClothSmrs == null)
+				{
+					continue;
+				}
+				foreach (SkinnedMeshRenderer garment in it.Key.ClothSmrs)
+				{
+					if (garment == null || garment.name != array[1] || !garment.enabled)
+					{
+						continue;
+					}
+					for (int q = 2; q < array.Length; q++)
+					{
+						int v = int.Parse(array[q], CultureInfo.InvariantCulture);
+						Log("clothrow " + garment.name + " " + v + ": " + SbSkin.ClothRowInfo(it.Key.BodySmr, garment, v));
+					}
+				}
+			}
+			break;
+		}
+		case "skinrec":
+		{
+			// skinrec KEY [N]: N frames of one lattice part, raw, to a binary
+			// file: the lattice's build once, then per frame its step, every
+			// node's state and drive, and every skin vertex's displacement.
+			if (_rec != null)
+			{
+				RecClose(" (cut short)");
+			}
+			_recKey = array[1];
+			_recLeft = (array.Length > 2) ? Mathf.Clamp(int.Parse(array[2], CultureInfo.InvariantCulture), 1, 3000) : 240;
+			_recFrames = 0;
+			Log("skinrec " + _recKey + " " + _recLeft);
+			break;
+		}
+		case "latwave":
+		{
+			// latwave KEY NODE [S]: one node of a lattice at every phase of S
+			// substeps (SbLowerTissue.WaveRow) - start, after the drive, after
+			// each pass's axis springs, edges and volume - to see what moves it.
+			_waveKey = array[1];
+			int waveNode = int.Parse(array[2], CultureInfo.InvariantCulture);
+			int waveSteps = (array.Length > 3) ? Mathf.Clamp(int.Parse(array[3], CultureInfo.InvariantCulture), 1, 2000) : 60;
+			_waveLt = null;
+			foreach (KeyValuePair<SbChara, BellyThighPhysicsController> it in list)
+			{
+				for (int j = 0; j < it.Key.LowerRegions.Count; j++)
+				{
+					SbSkinRegion r = it.Key.LowerRegions[j];
+					if (r != null && r.LowerTissue != null && r.Bulk != null && r.Bulk.GroupKey == _waveKey && _waveLt == null)
+					{
+						_waveLt = r.LowerTissue;
+						_waveLt.WaveNode = waveNode;
+						_waveLt.WaveLeft = waveSteps;
+						_waveLt.Wave = new StringBuilder("k,steps,phase,rx,ry,rz,r,soft,speed,lx,ly,lz\n");
+					}
+				}
+			}
+			Log("latwave " + _waveKey + " node " + waveNode + " " + waveSteps + (_waveLt == null ? " (no lattice)" : ""));
+			break;
+		}
+		case "latdump":
+		{
+			// latdump [KEY]: every node of a lattice as CSV (SbLowerTissue.NodeDump)
+			// - where it sits, its room and ceiling, displacement, speed, drive,
+			// gravity load and creep. Every lattice without KEY.
+			string wantDump = (array.Length > 1) ? array[1] : null;
+			foreach (KeyValuePair<SbChara, BellyThighPhysicsController> it in list)
+			{
+				for (int j = 0; j < it.Key.LowerRegions.Count; j++)
+				{
+					SbSkinRegion r = it.Key.LowerRegions[j];
+					if (r == null || r.LowerTissue == null || r.Bulk == null || (wantDump != null && r.Bulk.GroupKey != wantDump))
+					{
+						continue;
+					}
+					string dumpPath = OutFile("latdump_" + r.Bulk.GroupKey, ".csv");
+					System.IO.File.WriteAllText(dumpPath, r.LowerTissue.NodeDump());
+					Log("latdump " + r.Bulk.GroupKey + " -> " + dumpPath);
+				}
+			}
+			break;
+		}
+		case "latceil":
+		{
+			// latceil [KEY]: a lattice's skin ceiling, build scale, swing
+			// envelope and raw field by section (every lattice without KEY).
+			string want = (array.Length > 1) ? array[1] : null;
+			foreach (KeyValuePair<SbChara, BellyThighPhysicsController> it in list)
+			{
+				for (int j = 0; j < it.Key.LowerRegions.Count; j++)
+				{
+					SbSkinRegion r = it.Key.LowerRegions[j];
+					if (r == null || r.LowerTissue == null || r.Bulk == null || (want != null && r.Bulk.GroupKey != want))
+					{
+						continue;
+					}
+					Log(it.Key.name + " " + r.Bulk.GroupKey + " " + r.LowerTissue.CeilingReport());
+				}
+			}
+			break;
+		}
+		case "latround":
+		{
+			// latround [KEY]: what a lattice's rounding of the drawn field
+			// measures by and did last frame (every lattice without KEY).
+			string want = (array.Length > 1) ? array[1] : null;
+			foreach (KeyValuePair<SbChara, BellyThighPhysicsController> it in list)
+			{
+				for (int j = 0; j < it.Key.LowerRegions.Count; j++)
+				{
+					SbSkinRegion r = it.Key.LowerRegions[j];
+					if (r == null || r.LowerTissue == null || r.Bulk == null || (want != null && r.Bulk.GroupKey != want))
+					{
+						continue;
+					}
+					Log(it.Key.name + " " + r.Bulk.GroupKey + " " + r.LowerTissue.RoundReport());
+				}
+			}
+			break;
+		}
+		case "latnoise":
+		{
+			// latnoise [KEY]: a lattice's fastest nodes right now (every
+			// lattice without KEY) - where its motion sits on a still body.
+			string want = (array.Length > 1) ? array[1] : null;
+			foreach (KeyValuePair<SbChara, BellyThighPhysicsController> it in list)
+			{
+				for (int j = 0; j < it.Key.LowerRegions.Count; j++)
+				{
+					SbSkinRegion r = it.Key.LowerRegions[j];
+					if (r == null || r.LowerTissue == null || r.Bulk == null || (want != null && r.Bulk.GroupKey != want))
+					{
+						continue;
+					}
+					Log(it.Key.name + " " + r.Bulk.GroupKey + " " + r.LowerTissue.NoiseReport(8));
+				}
+			}
+			break;
+		}
+		case "zonebones":
+		{
+			// zonebones Z: every bone of zone Z with its drawn offset, its
+			// free state's distance from the target (mm) and its gain.
+			int zb = int.Parse(array[1], CultureInfo.InvariantCulture);
+			foreach (KeyValuePair<SbChara, BellyThighPhysicsController> it in list)
+			{
+				if (it.Value == null)
+				{
+					continue;
+				}
+				StringBuilder sb = new StringBuilder(it.Key.name + " zone " + ((JiggleGroup)zb).ToString() + ":");
+				foreach (BellyThighPhysicsController.JiggleBone jb in it.Value.Bones)
+				{
+					if (jb == null || jb.Bone == null || (int)jb.Group != zb)
+					{
+						continue;
+					}
+					Transform par = jb.Bone.parent;
+					Vector3 tgt = (par != null) ? par.TransformPoint(jb.BaseLocal) : jb.BaseLocal;
+					sb.Append(' ').Append(jb.Bone.name).Append('=').Append((jb.AppliedWorld.magnitude * 1000f).ToString("F1", CultureInfo.InvariantCulture))
+						.Append('/').Append(((jb.Particle - tgt).magnitude * 1000f).ToString("F1", CultureInfo.InvariantCulture))
+						.Append('/').Append(jb.LastAmp.ToString("F2", CultureInfo.InvariantCulture))
+						.Append(jb.Rotational ? "r" : "").Append(jb.ForeignDriven ? "f" : "").Append(jb.CarrySolo ? "c" : "");
+				}
+				Log(sb.ToString());
+			}
+			break;
+		}
 		case "engine":
 		{
 			// engine mesh|bones on|off: the whole engine, for every character.
@@ -505,6 +1047,47 @@ internal static class SbSelfTest
 			JiggleDriver.ShowSwings = array[1] == "on";
 			Log("showswing " + (JiggleDriver.ShowSwings ? "on" : "off"));
 			break;
+		case "pupil":
+			// pupil X Y [s]: hold the pupil's size change along X and Y (-0.7..2.7)
+			// for s seconds (10), to see which way the eye texture's scale goes.
+			JiggleDriver.PupilForceX = float.Parse(array[1], CultureInfo.InvariantCulture);
+			JiggleDriver.PupilForceY = float.Parse(array[2], CultureInfo.InvariantCulture);
+			JiggleDriver.PupilForceUntil = Time.unscaledTime + ((array.Length > 3) ? float.Parse(array[3], CultureInfo.InvariantCulture) : 10f);
+			Log("pupil held at " + array[1] + " / " + array[2]);
+			break;
+		case "fps":
+		{
+			// fps N: hold the live frame rate at N (vsync off), -1 = back as
+			// it was; for checking that the motion is the same at any frame
+			// rate.
+			int fpsCap = int.Parse(array[1], CultureInfo.InvariantCulture);
+			if (_vsyncWas < 0)
+			{
+				_vsyncWas = QualitySettings.vSyncCount;
+				_fpsWas = Application.targetFrameRate;
+			}
+			if (fpsCap > 0)
+			{
+				QualitySettings.vSyncCount = 0;
+				Application.targetFrameRate = fpsCap;
+			}
+			else
+			{
+				QualitySettings.vSyncCount = _vsyncWas;
+				Application.targetFrameRate = _fpsWas;
+			}
+			Log("target frame rate " + Application.targetFrameRate + ", vsync " + QualitySettings.vSyncCount);
+			break;
+		}
+		case "recfps":
+		{
+			// recfps N: game time steps 1/N s a frame, as a frame-by-frame
+			// recorder sets it (Time.captureFramerate); 0 = off.
+			int recRate = Math.Max(0, int.Parse(array[1], CultureInfo.InvariantCulture));
+			Time.captureFramerate = recRate;
+			Log("capture frame rate " + recRate);
+			break;
+		}
 		case "capture":
 		{
 			// capture NAME: the frame as it is shown on screen, as a PNG
@@ -729,6 +1312,11 @@ internal static class SbSelfTest
 				value2.GcStart = GC.CollectionCount(0);
 			}
 			value2.GcEnd = GC.CollectionCount(0);
+			if (value2.LatStart == null)
+			{
+				value2.LatStart = (double[])SbPerfProbe.Lat.Clone();
+				value2.VolStart = (double[])SbPerfProbe.Vol.Clone();
+			}
 			if (value2.RegStart.Count == 0 && key.BodySmr != null)
 			{
 				SbSkinApplier ap = SbSkin.GetApplier(key.BodySmr);
@@ -752,12 +1340,39 @@ internal static class SbSelfTest
 				}
 				Vector3[] zsum = new Vector3[Jiggle.GroupCount];
 				int[] zcnt = new int[Jiggle.GroupCount];
+				float[] zzig = new float[Jiggle.GroupCount];
 				foreach (BellyThighPhysicsController.JiggleBone jb in value.Bones)
 				{
 					if (jb != null && !jb.Rotational && jb.HasApplied)
 					{
 						zsum[(int)jb.Group] += jb.AppliedWorld;
 						zcnt[(int)jb.Group]++;
+						Vector3 dz = jb.AppliedWorld * 1000f;
+						if (value2.BonePrev.TryGetValue(jb, out var p1) && value2.BonePrev2.TryGetValue(jb, out var p2))
+						{
+							Vector3 za = dz - p1;
+							Vector3 zb = p1 - p2;
+							float am = za.magnitude;
+							float bm = zb.magnitude;
+							if (am > ZigMm && bm > ZigMm && Vector3.Dot(za, zb) < 0f)
+							{
+								zzig[(int)jb.Group] = Mathf.Max(zzig[(int)jb.Group], Mathf.Min(am, bm));
+							}
+							value2.BonePrev2[jb] = p1;
+						}
+						else if (value2.BonePrev.ContainsKey(jb))
+						{
+							value2.BonePrev2[jb] = value2.BonePrev[jb];
+						}
+						value2.BonePrev[jb] = dz;
+					}
+				}
+				for (int z = 0; z < Jiggle.GroupCount; z++)
+				{
+					if (zzig[z] > 0f)
+					{
+						value2.ZoneZigFrames[z]++;
+						value2.ZoneZigAmp[z] = Mathf.Max(value2.ZoneZigAmp[z], zzig[z]);
 					}
 				}
 				for (int z = 0; z < Jiggle.GroupCount; z++)
@@ -773,7 +1388,11 @@ internal static class SbSelfTest
 				foreach (BellyThighPhysicsController.JiggleBone jb2 in value.Bones)
 				{
 					string tk = (jb2 == null || jb2.Bone == null) ? null
-						: jb2.Bone.name == "cf_s_bust03_L" ? "bust" : jb2.Bone.name == "cf_s_siri_L" ? "butt" : jb2.Bone.name == "cf_s_thigh01_L" ? "thigh" : null;
+						: jb2.Bone.name == "cf_s_bust03_L" ? "bust" : jb2.Bone.name == "cf_s_siri_L" ? "butt" : jb2.Bone.name == "cf_s_thigh01_L" ? "thigh" : jb2.Bone.name == TraceBone ? "b" : null;
+					if (jb2 != null && jb2.Hinge != 0 && jb2.StopBackDeg > value2.HingeBack[(int)jb2.Group])
+					{
+						value2.HingeBack[(int)jb2.Group] = jb2.StopBackDeg;
+					}
 					if (tk != null && value.ChaControl != null)
 					{
 						Transform root = value.ChaControl.transform;
@@ -781,13 +1400,30 @@ internal static class SbSelfTest
 						Transform par = jb2.Bone.parent;
 						Vector3 tgt = (par != null) ? par.TransformPoint(jb2.BaseLocal) : jb2.BaseLocal;
 						AddTrace(value2, tk + "Raw", new Vector3((jb2.Particle - tgt).magnitude * 1000f, jb2.LastAmp, 0f));
+						if (tk == "b")
+						{
+							if (!value2.HasTraceT0)
+							{
+								value2.TraceT0 = tgt;
+								value2.HasTraceT0 = true;
+							}
+							AddTrace(value2, "bT", (tgt - value2.TraceT0) * 1000f);
+							AddTrace(value2, "bB", (jb2.BaseLocal - jb2.ScanPristine) * 1000f);
+							AddTrace(value2, "bP", root.InverseTransformDirection(jb2.Particle - tgt) * 1000f);
+							AddTrace(value2, "bR", (jb2.DbgRevertCur - jb2.ScanPristine) * 1000f);
+							AddTrace(value2, "bA", (jb2.DbgReapplyCur - jb2.ScanPristine) * 1000f);
+							AddTrace(value2, "bO", new Vector3(jb2.DbgRevertOurs, jb2.DbgReapplyOurs, jb2.HasLast ? 1f : 0f));
+							AddTrace(value2, "bS", (jb2.DbgSimCur - jb2.ScanPristine) * 1000f);
+							AddTrace(value2, "bL", (jb2.Bone.localPosition - jb2.ScanPristine) * 1000f);
+							AddTrace(value2, "bW", (jb2.LastSetLocal - jb2.ScanPristine) * 1000f);
+						}
 					}
 				}
 				value2.EyeWob = Mathf.Max(value2.EyeWob, value.EyeWobNow);
+				value2.EyeWobSum += value.EyeWobNow;
 				value2.EyeUv = Mathf.Max(value2.EyeUv, value.EyeUvNow);
-				value2.PulseUp = Mathf.Max(value2.PulseUp, value.PupilPulseNow);
-				value2.PulseDown = Mathf.Max(value2.PulseDown, -value.PupilPulseNow);
-				value2.Squash = Mathf.Max(value2.Squash, Mathf.Abs(value.PupilSquashNow));
+				value2.Squeeze = Mathf.Max(value2.Squeeze, -Mathf.Min(value.PupilXNow, value.PupilYNow));
+				value2.Bulge = Mathf.Max(value2.Bulge, Mathf.Max(value.PupilXNow, value.PupilYNow));
 				if (value.EyeHas != null && value.EyeLastSetScale != null && value.EyeBaseScale != null)
 				{
 					for (int e = 0; e < value.EyeHas.Length; e++)
@@ -822,6 +1458,27 @@ internal static class SbSelfTest
 			value2.Lattices = num2;
 			value2.AsleepMin = Math.Min(value2.AsleepMin, num);
 			value2.AsleepMax = Math.Max(value2.AsleepMax, num);
+			// Rest telemetry: the quietest frame of every part against its
+			// sleep rule (speed and body drive as multiples of the thresholds,
+			// 1 = would sleep), and how many frames it slept.
+			for (int j = 0; j < key.LowerRegions.Count; j++)
+			{
+				SbSkinRegion r = key.LowerRegions[j];
+				SbLowerTissue lt = r?.LowerTissue;
+				if (lt == null || lt.Velocity == null) continue;
+				float maxSq = 0f;
+				for (int q = 0; q < lt.N && q < lt.Velocity.Length; q++)
+					if (!lt.Pinned[q]) maxSq = Math.Max(maxSq, lt.Velocity[q].Sqr);
+				float thr = SbLowerTissue.SleepSpeed * SbSkin.LowerBindScale;
+				NoteQuiet(value2, (r.Bulk != null ? r.Bulk.GroupKey : null) ?? "?", (float)Math.Sqrt(maxSq) / thr, lt.LastIntensity / 0.06f, lt.Asleep);
+			}
+			for (int j = 0; j < key.Bulks.Count; j++)
+			{
+				SbBulk b = key.Bulks[j];
+				SbVolume v = b?.SoftMesh?.Shell?.Volume;
+				if (v == null || v.Motion == null || v.Core == null) continue;
+				NoteQuiet(value2, b.GroupKey ?? "?", v.Motion.MaxSpeed / SbVolume.RestSpeed, v.Core.InputPeak / SbVolumeMotion.QuietAccel, v.Asleep, v.LastDisturb, v);
+			}
 			if (key.BodySmr == null)
 			{
 				continue;
@@ -834,6 +1491,21 @@ internal static class SbSelfTest
 			}
 			Vector3[] workVerts = applier.WorkVerts;
 			Vector3[] baseVertices = original.BaseVertices;
+			value2.HeldPeak = Math.Max(value2.HeldPeak, applier.SkinUnderPrev.Count);
+			if (key.ClothSmrs != null)
+			{
+				for (int gi = 0; gi < key.ClothSmrs.Count; gi++)
+				{
+					SkinnedMeshRenderer garmentSmr = key.ClothSmrs[gi];
+					SbSkinApplier garmentAp = (garmentSmr != null) ? SbSkin.GetApplier(garmentSmr) : null;
+					if (garmentAp == null || !garmentAp.Built)
+					{
+						continue;
+					}
+					value2.GarmentPeak.TryGetValue(garmentSmr, out var garmentWas);
+					value2.GarmentPeak[garmentSmr] = Math.Max(garmentWas, garmentAp.LastMaxDispMm);
+				}
+			}
 			for (int k = 0; k < applier.Regions.Count; k++)
 			{
 				SbSkinRegion sbSkinRegion2 = applier.Regions[k];
@@ -879,7 +1551,7 @@ internal static class SbSelfTest
 						}
 					}
 				}
-				float num5 = Mathf.Sqrt(num3) / SbSkin.LowerBindScale * 1000f;
+				float num5 = Mathf.Sqrt(num3) * MeshMm;
 				string groupKey = sbSkinRegion2.Bulk.GroupKey ?? "?";
 				if (!value2.VertPeak.TryGetValue(groupKey, out var vp) || vp.Length != vertIdx.Length)
 				{
@@ -897,8 +1569,48 @@ internal static class SbSelfTest
 					int gq = vertIdx[q];
 					if (gq >= 0 && gq < workVerts.Length && gq < baseVertices.Length)
 					{
-						vp[q] = Mathf.Max(vp[q], (workVerts[gq] - baseVertices[gq]).magnitude * 1000f / SbSkin.LowerBindScale);
+						vp[q] = Mathf.Max(vp[q], (workVerts[gq] - baseVertices[gq]).magnitude * MeshMm);
 					}
+				}
+				if (!value2.VertPrev.TryGetValue(groupKey, out var vprev) || vprev.Length != vertIdx.Length)
+				{
+					vprev = (value2.VertPrev[groupKey] = new Vector3[vertIdx.Length]);
+					value2.VertPrev2[groupKey] = new Vector3[vertIdx.Length];
+					value2.VertFrames[groupKey] = 0;
+				}
+				Vector3[] vprev2 = value2.VertPrev2[groupKey];
+				int zigFrames = value2.VertFrames[groupKey];
+				int zigN = 0;
+				float zigAmp = 0f;
+				float mmK = MeshMm;
+				for (int q = 0; q < vertIdx.Length; q++)
+				{
+					int gq = vertIdx[q];
+					if (gq < 0 || gq >= workVerts.Length || gq >= baseVertices.Length)
+					{
+						continue;
+					}
+					Vector3 dz = (workVerts[gq] - baseVertices[gq]) * mmK;
+					if (zigFrames >= 2)
+					{
+						Vector3 za = dz - vprev[q];
+						Vector3 zb = vprev[q] - vprev2[q];
+						float am = za.magnitude;
+						float bm = zb.magnitude;
+						if (am > ZigMm && bm > ZigMm && Vector3.Dot(za, zb) < 0f)
+						{
+							zigN++;
+							zigAmp = Mathf.Max(zigAmp, Mathf.Min(am, bm));
+						}
+					}
+					vprev2[q] = vprev[q];
+					vprev[q] = dz;
+				}
+				value2.VertFrames[groupKey] = zigFrames + 1;
+				if (zigN >= Mathf.Max(3, vertIdx.Length / 50))
+				{
+					value2.Zig.TryGetValue(groupKey, out var zg);
+					value2.Zig[groupKey] = new Vector2(zg.x + 1f, Mathf.Max(zg.y, zigAmp));
 				}
 				value2.RegionProfile.TryGetValue(groupKey, out var profPeak);
 				if (profPeak == null)
@@ -907,7 +1619,7 @@ internal static class SbSelfTest
 				}
 				for (int b = 0; b < 16; b++)
 				{
-					profPeak[b] = Mathf.Max(profPeak[b], prof[b] * 1000f / SbSkin.LowerBindScale);
+					profPeak[b] = Mathf.Max(profPeak[b], prof[b] * MeshMm);
 				}
 				int[][] adj = Adjacency(sbSkinRegion2, original);
 				double lapSq = 0.0;
@@ -949,7 +1661,7 @@ internal static class SbSelfTest
 						lapN++;
 					}
 				}
-				float mmScale = 1000f / SbSkin.LowerBindScale;
+				float mmScale = MeshMm;
 				if (lapN > 0)
 				{
 					Vector2 rough = new Vector2((float)Math.Sqrt(lapSq / (double)lapN) * mmScale, lapMax * mmScale);
@@ -962,10 +1674,10 @@ internal static class SbSelfTest
 				}
 				value2.RegionPeak.TryGetValue(groupKey, out var value3);
 				value2.RegionPeak[groupKey] = Mathf.Max(value3, num5);
-				axis *= 1000f / SbSkin.LowerBindScale;
+				axis *= MeshMm;
 				value2.RegionAxis.TryGetValue(groupKey, out var axisPeak);
 				value2.RegionAxis[groupKey] = Vector3.Max(axisPeak, axis);
-				ends *= 1000f / SbSkin.LowerBindScale;
+				ends *= MeshMm;
 				value2.RegionEnds.TryGetValue(groupKey, out var endsPeak);
 				value2.RegionEnds[groupKey] = Vector2.Max(endsPeak, ends);
 			}
@@ -990,6 +1702,20 @@ internal static class SbSelfTest
 					.Append(item2.Value.ToString("F1", CultureInfo.InvariantCulture));
 			}
 			Log(stringBuilder.ToString());
+			if (value.GarmentPeak.Count > 0)
+			{
+				StringBuilder worn = new StringBuilder();
+				worn.Append(item.Key.name).Append(" garments mm (skin held under them: up to ").Append(value.HeldPeak).Append(" vertices):");
+				foreach (KeyValuePair<SkinnedMeshRenderer, float> wornItem in value.GarmentPeak)
+				{
+					if (wornItem.Key != null)
+					{
+						worn.Append(' ').Append(wornItem.Key.name).Append('=')
+							.Append(wornItem.Value.ToString("F1", CultureInfo.InvariantCulture));
+					}
+				}
+				Log(worn.ToString());
+			}
 			StringBuilder axes = new StringBuilder();
 			axes.Append(item.Key.name).Append(" mesh mm side/up/fwd:");
 			foreach (KeyValuePair<string, Vector3> item3 in value.RegionAxis)
@@ -1053,6 +1779,20 @@ internal static class SbSelfTest
 					.Append(SettleSeconds(item7.Value, value.Dts).ToString("F2", CultureInfo.InvariantCulture));
 			}
 			Log(settle.ToString());
+			StringBuilder zz = new StringBuilder();
+			zz.Append(item.Key.name).Append(" zigzag frames/mm (motion reversing >").Append(ZigMm.ToString("F2", CultureInfo.InvariantCulture)).Append(" mm two frames running):");
+			foreach (KeyValuePair<string, Vector2> zk in value.Zig)
+			{
+				zz.Append(' ').Append(zk.Key).Append('=').Append(((int)zk.Value.x).ToString(CultureInfo.InvariantCulture)).Append('/').Append(zk.Value.y.ToString("F2", CultureInfo.InvariantCulture));
+			}
+			for (int zi3 = 0; zi3 < Jiggle.GroupCount; zi3++)
+			{
+				if (value.ZoneZigFrames[zi3] > 0)
+				{
+					zz.Append(' ').Append(((JiggleGroup)zi3).ToString()).Append('=').Append(value.ZoneZigFrames[zi3].ToString(CultureInfo.InvariantCulture)).Append('/').Append(value.ZoneZigAmp[zi3].ToString("F2", CultureInfo.InvariantCulture));
+				}
+			}
+			Log(zz.ToString());
 			StringBuilder stringBuilder2 = new StringBuilder();
 			stringBuilder2.Append(item.Key.name).Append(" bones (mm / deg):");
 			for (int i = 0; i < Jiggle.GroupCount; i++)
@@ -1063,10 +1803,10 @@ internal static class SbSelfTest
 					.Append((flag ? num : (num * 1000f)).ToString("F1", CultureInfo.InvariantCulture));
 			}
 			Log(stringBuilder2.ToString());
-			Log(item.Key.name + " pupil: drive=" + value.EyeWob.ToString("F3", CultureInfo.InvariantCulture)
+			Log(item.Key.name + " pupil: speed=" + value.EyeWob.ToString("F2", CultureInfo.InvariantCulture) + "/avg " + ((value.EyeFrames > 0) ? (value.EyeWobSum / (float)value.EyeFrames) : 0f).ToString("F2", CultureInfo.InvariantCulture)
 				+ " eyeOffset=" + value.EyeUv.ToString("F3", CultureInfo.InvariantCulture)
-				+ " pulse=+" + (value.PulseUp * 100f).ToString("F1", CultureInfo.InvariantCulture) + "%/-" + (value.PulseDown * 100f).ToString("F1", CultureInfo.InvariantCulture) + "%"
-				+ " squash=" + (value.Squash * 100f).ToString("F1", CultureInfo.InvariantCulture) + "%"
+				+ " squeeze=" + (value.Squeeze * 100f).ToString("F1", CultureInfo.InvariantCulture) + "%"
+				+ " bulge=" + (value.Bulge * 100f).ToString("F1", CultureInfo.InvariantCulture) + "%"
 				+ " texScale=" + (value.TexScale * 100f).ToString("F1", CultureInfo.InvariantCulture) + "%"
 				+ " eyeFrames=" + value.EyeFrames);
 			{
@@ -1102,8 +1842,44 @@ internal static class SbSelfTest
 					regs.Append(' ').Append(rs.Key.Bulk != null ? (rs.Key.Bulk.GroupKey ?? "?") : "?").Append('=').Append((d / fr).ToString("F2", CultureInfo.InvariantCulture));
 				}
 				Log(regs.ToString());
+				if (value.LatStart != null)
+				{
+					StringBuilder pr = new StringBuilder(item.Key.name + " engines ms/frame (all parts): lattice");
+					for (int li = 0; li < SbPerfProbe.LatNames.Length; li++)
+					{
+						pr.Append(' ').Append(SbPerfProbe.LatNames[li]).Append('=').Append(((SbPerfProbe.Lat[li] - value.LatStart[li]) / fr).ToString("F2", CultureInfo.InvariantCulture));
+					}
+					pr.Append(" | breast");
+					for (int vi = 0; vi < SbPerfProbe.VolNames.Length; vi++)
+					{
+						pr.Append(' ').Append(SbPerfProbe.VolNames[vi]).Append('=').Append(((SbPerfProbe.Vol[vi] - value.VolStart[vi]) / fr).ToString("F2", CultureInfo.InvariantCulture));
+					}
+					Log(pr.ToString());
+				}
+			}
+			if (value.Quiet.Count > 0)
+			{
+				StringBuilder qs = new StringBuilder(item.Key.name + " rest (speed as a multiple of the sleep rule min..max, quiet frames, frames asleep, why awake 1 reset 2 settings 3 load 4 shape 5 something near moved 6 contact setting; a breast: frames its flesh rested, its move out of a body's way mm min..max, its dent's change a solve mm min..max, frames something near was not still s1 own skin s2 bodies listed s3 bone s4 flesh s5 limb s6 object s7 capsule):");
+				foreach (KeyValuePair<string, QuietState> qi in value.Quiet)
+				{
+					qs.Append(' ').Append(qi.Key).Append('=').Append(qi.Value.Speed.ToString("F2", CultureInfo.InvariantCulture)).Append("..")
+					  .Append(qi.Value.SpeedMax.ToString("F1", CultureInfo.InvariantCulture)).Append(" q").Append(qi.Value.QuietFrames).Append(" z").Append(qi.Value.AsleepFrames).Append('/').Append(qi.Value.Frames);
+					if (qi.Value.Why != null)
+						for (int w = 1; w < qi.Value.Why.Length; w++)
+							if (qi.Value.Why[w] > 0) qs.Append(" w").Append(w).Append(':').Append(qi.Value.Why[w]);
+					if (qi.Value.ShiftMax >= 0f)
+					{
+						qs.Append(" flesh ").Append(qi.Value.FleshRest).Append(" move ").Append(qi.Value.ShiftMin.ToString("F2", CultureInfo.InvariantCulture)).Append("..").Append(qi.Value.ShiftMax.ToString("F2", CultureInfo.InvariantCulture));
+						if (qi.Value.ChangeMax >= 0f)
+							qs.Append(" dent ").Append(qi.Value.ChangeMin.ToString("F4", CultureInfo.InvariantCulture)).Append("..").Append(qi.Value.ChangeMax.ToString("F4", CultureInfo.InvariantCulture));
+						for (int w = 1; w < qi.Value.Still.Length; w++)
+							if (qi.Value.Still[w] > 0) qs.Append(" s").Append(w).Append(':').Append(qi.Value.Still[w]);
+					}
+				}
+				Log(qs.ToString());
 			}
 			Log(item.Key.name + " contact: mesh points " + value.ContactNodes + ", bones " + value.ContactBones + " | resting lattices " + ((value.AsleepMin == int.MaxValue) ? 0 : value.AsleepMin) + ".." + value.AsleepMax + " of " + value.Lattices + " | since load: body uploads skipped (unchanged) " + item.Key.LiveUploadSkips + ", frames at half rate (small on screen) " + item.Key.LiveFarSkips);
+			Log(item.Key.name + " hinge back (deg, drawn, largest): fingers " + value.HingeBack[(int)JiggleGroup.Fingers].ToString("F1", CultureInfo.InvariantCulture) + ", knee " + value.HingeBack[(int)JiggleGroup.Knee].ToString("F1", CultureInfo.InvariantCulture) + ", elbow " + value.HingeBack[(int)JiggleGroup.Elbow].ToString("F1", CultureInfo.InvariantCulture));
 		}
 	}
 }

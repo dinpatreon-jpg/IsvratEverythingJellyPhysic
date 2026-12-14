@@ -128,7 +128,7 @@ internal static class SbLayout
 		}
 		sbChartResult.Theta = array4;
 		sbChartResult.Valid = true;
-		sbChartResult.DiagText = groupKeyForLog + " v4 chart layer: method=" + (sbChartResult.UsedEuclideanFallback ? "Euclidean (bind straight-line distance)" : "geodesic (Dijkstra/bind)") + " reach=" + (sbChartResult.ReachRatio * 100f).ToString("F1") + "% (region vertices=" + num + ", welded duplicate vertices=" + sbChartResult.WeldedVertexCount + ") R_max=" + num7.ToString("F5") + "(bind)/" + sbChartResult.MaxGeodesicWorldMm.ToString("F1") + "mm (world) center localIdx=" + num2 + " bind->world ratio=" + sbChartResult.BindToWorldScale.ToString("F4");
+		sbChartResult.DiagText = groupKeyForLog + " chart layer: method=" + (sbChartResult.UsedEuclideanFallback ? "Euclidean (bind straight-line distance)" : "geodesic (Dijkstra/bind)") + " reach=" + (sbChartResult.ReachRatio * 100f).ToString("F1") + "% (region vertices=" + num + ", welded duplicate vertices=" + sbChartResult.WeldedVertexCount + ") R_max=" + num7.ToString("F5") + "(bind)/" + sbChartResult.MaxGeodesicWorldMm.ToString("F1") + "mm (world) center localIdx=" + num2 + " bind->world ratio=" + sbChartResult.BindToWorldScale.ToString("F4");
 		SbMain.LogDetail("[SoftBody] " + sbChartResult.DiagText);
 		return sbChartResult;
 	}

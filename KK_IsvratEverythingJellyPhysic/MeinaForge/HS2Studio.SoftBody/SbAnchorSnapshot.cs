@@ -23,4 +23,8 @@ internal sealed class SbAnchorSnapshot
 	internal float TeleportSpeedMps;
 
 	internal float TeleportAngSpeedDps;
+
+	/// <summary>Game time the anchor has stood exactly still since it last
+	/// moved (SbRig.CaptureAnchorSnapshot).</summary>
+	internal float HeldSec;
 }

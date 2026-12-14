@@ -23,15 +23,35 @@ internal sealed class SbShapeWatch
 
 	internal int StableUpdates;
 
+	/// <summary>When the watched bones last moved (or the watch started over).</summary>
+	private float changedAt;
+
+	/// <summary>How long the watched bones have held still, in seconds (0
+	/// while they move): the same wait at any frame rate.</summary>
+	internal float StableSeconds => (StableUpdates > 0) ? (Time.unscaledTime - changedAt) : 0f;
+
 	internal bool HasBuilt;
 
 	internal int Count => bones.Length;
+
+	/// <summary>A nipple bone (cf_s_bnip*, cf_d_bnip*): left out of the
+	/// watch. The game moves and scales them for the nipples' stand - a
+	/// state of the body like an expression, which Studio's slider and a
+	/// Timeline track change at any time - and the soft parts follow them
+	/// every frame as they are. Watched, every stand change would build
+	/// the breasts again once it held still: a hitch, with their motion
+	/// and contact started over.</summary>
+	private static bool Nipple(Transform t)
+	{
+		return t.name.IndexOf("bnip", System.StringComparison.Ordinal) >= 0;
+	}
 
 	internal void Clear()
 	{
 		bones = new Transform[0];
 		scaleOnly = new bool[0];
 		StableUpdates = 0;
+		changedAt = Time.unscaledTime;
 		HasBuilt = false;
 	}
 
@@ -68,7 +88,7 @@ internal sealed class SbShapeWatch
 			for (int m = 0; m < driven[l].Length; m++)
 			{
 				Transform transform2 = driven[l][m];
-				if (transform2 == null)
+				if (transform2 == null || Nipple(transform2))
 				{
 					continue;
 				}
@@ -125,6 +145,7 @@ internal sealed class SbShapeWatch
 			seenRot[n] = bones[n].localRotation;
 		}
 		StableUpdates = 0;
+		changedAt = Time.unscaledTime;
 		HasBuilt = false;
 	}
 
@@ -134,7 +155,7 @@ internal sealed class SbShapeWatch
 		for (int i = 0; i < t.childCount; i++)
 		{
 			Transform child = t.GetChild(i);
-			if (child == null)
+			if (child == null || Nipple(child))
 			{
 				continue;
 			}
@@ -199,6 +220,10 @@ internal sealed class SbShapeWatch
 			}
 		}
 		StableUpdates = ((!flag) ? (StableUpdates + 1) : 0);
+		if (flag)
+		{
+			changedAt = Time.unscaledTime;
+		}
 		return flag;
 	}
 
@@ -224,10 +249,14 @@ internal sealed class SbShapeWatch
 		int num = bones.Length;
 		for (int i = 0; i < num; i++)
 		{
-			// Rebuild only for a real shape change. 0.01 % is the noise of
-			// other plugins nudging cf_d_siri - every rebuild of that noise
-			// would be a visible jump of the whole mesh.
-			if (Differs(seenScl[i], builtScl[i], 0.003f))
+			// Rebuild only for a shape edit: a scale more than ShapeEditShare
+			// off the built one (the maker's or Studio's size, ABMX). Less is a
+			// squash or a jiggle another plugin plays on the shape bones with
+			// the animation (a few %, e.g. cf_d_siri while a Timeline plays):
+			// the bones carry it into the skin every frame, and a rebuild for
+			// it, once it holds still at a Timeline's stop, is a hitch with
+			// every soft part's motion started over.
+			if (DiffersShare(seenScl[i], builtScl[i], ShapeEditShare))
 			{
 				what = "scale " + builtScl[i].ToString("F4") + " -> " + seenScl[i].ToString("F4");
 				return bones[i];
@@ -247,6 +276,16 @@ internal sealed class SbShapeWatch
 			}
 		}
 		return null;
+	}
+
+	/// <summary>How far a watched bone's scale may be off the built one
+	/// before the soft parts are built again: 5 % of it.</summary>
+	private const float ShapeEditShare = 0.05f;
+
+	/// <summary>A component of a off b's by more than share of b's size.</summary>
+	private static bool DiffersShare(Vector3 a, Vector3 b, float share)
+	{
+		return Mathf.Abs(a.x - b.x) > share * Mathf.Max(Mathf.Abs(b.x), 0.01f) || Mathf.Abs(a.y - b.y) > share * Mathf.Max(Mathf.Abs(b.y), 0.01f) || Mathf.Abs(a.z - b.z) > share * Mathf.Max(Mathf.Abs(b.z), 0.01f);
 	}
 
 	private static bool Differs(Vector3 a, Vector3 b, float tol)

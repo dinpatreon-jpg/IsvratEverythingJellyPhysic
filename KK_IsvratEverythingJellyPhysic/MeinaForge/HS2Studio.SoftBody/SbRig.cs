@@ -26,6 +26,10 @@ internal static class SbRig
 
 	private static readonly Dictionary<DynamicBone_Ver02, SbBulk> _bulks = new Dictionary<DynamicBone_Ver02, SbBulk>();
 
+	/// <summary>The parts as a live view, taken once: the frame loops walk it
+	/// without a new collection each time.</summary>
+	private static readonly Dictionary<DynamicBone_Ver02, SbBulk>.ValueCollection _bulkValues = _bulks.Values;
+
 	private static readonly Dictionary<Transform, SbAnchorSnapshot> _anchorSnapshots = new Dictionary<Transform, SbAnchorSnapshot>();
 
 	private static bool _harmonyPrefixExceptionLogged;
@@ -54,7 +58,6 @@ internal static class SbRig
 
 	private static float _diagTimer10;
 
-	private static float _diagTimer2;
 
 	private static float _diagTimerLive;
 
@@ -85,7 +88,7 @@ internal static class SbRig
 			return;
 		}
 		dest.Clear();
-		foreach (SbBulk value in _bulks.Values)
+		foreach (SbBulk value in _bulkValues)
 		{
 			dest.Add(value);
 		}
@@ -129,7 +132,7 @@ internal static class SbRig
 		{
 			Transform transform = list[i];
 			bool flag = false;
-			foreach (SbBulk value2 in _bulks.Values)
+			foreach (SbBulk value2 in _bulkValues)
 			{
 				if (value2.Anchor == transform)
 				{
@@ -170,7 +173,7 @@ internal static class SbRig
 			return 0;
 		}
 		int num = 0;
-		foreach (SbBulk value in _bulks.Values)
+		foreach (SbBulk value in _bulkValues)
 		{
 			if (value.Owner == owner)
 			{
@@ -180,12 +183,99 @@ internal static class SbRig
 		return num;
 	}
 
+	private static readonly FieldInfo ParticlesField = AccessTools.Field(typeof(DynamicBone_Ver02), "Particles");
+
+	private struct KeptParticle
+	{
+		internal bool RotationCalc;
+
+		internal float Damping;
+
+		internal float Elasticity;
+
+		internal float Stiffness;
+
+		internal float Inert;
+	}
+
+	private static readonly List<KeptParticle> _keptParticles = new List<KeptParticle>();
+
+	/// <summary>
+	/// The gravity and each particle's damping, elasticity, stiffness, inert
+	/// and rotation switch, as the DynamicBone has them before it is handed
+	/// back: its reinit rebuilds the particles from its pattern, which would
+	/// drop values another plugin wrote into the particles alone
+	/// (BreastPhysicsController's butt values). Put back after the reinit
+	/// (PutBackParticleValues), so the DynamicBone returns as it was.
+	/// </summary>
+	private static bool KeepParticleValues(DynamicBone_Ver02 db, out Vector3 gravity)
+	{
+		gravity = db.Gravity;
+		_keptParticles.Clear();
+		if (!(ParticlesField?.GetValue(db) is List<DynamicBone_Ver02.Particle> list))
+		{
+			return false;
+		}
+		for (int i = 0; i < list.Count; i++)
+		{
+			DynamicBone_Ver02.Particle p = list[i];
+			_keptParticles.Add((p == null) ? default(KeptParticle) : new KeptParticle
+			{
+				RotationCalc = p.IsRotationCalc,
+				Damping = p.Damping,
+				Elasticity = p.Elasticity,
+				Stiffness = p.Stiffness,
+				Inert = p.Inert
+			});
+		}
+		return true;
+	}
+
+	private static void PutBackParticleValues(DynamicBone_Ver02 db, Vector3 gravity)
+	{
+		if (!(ParticlesField?.GetValue(db) is List<DynamicBone_Ver02.Particle> list) || list.Count != _keptParticles.Count)
+		{
+			return;
+		}
+		db.Gravity = gravity;
+		for (int i = 0; i < list.Count; i++)
+		{
+			DynamicBone_Ver02.Particle p = list[i];
+			if (p != null)
+			{
+				KeptParticle k = _keptParticles[i];
+				p.IsRotationCalc = k.RotationCalc;
+				p.Damping = k.Damping;
+				p.Elasticity = k.Elasticity;
+				p.Stiffness = k.Stiffness;
+				p.Inert = k.Inert;
+			}
+		}
+	}
+
 	internal static bool TryReinitDynamicBone(DynamicBone_Ver02 db)
 	{
 		if (db == null)
 		{
 			return false;
 		}
+		bool kept = KeepParticleValues(db, out var keptGravity);
+		try
+		{
+			return ReinitDynamicBone(db);
+		}
+		finally
+		{
+			if (kept)
+			{
+				PutBackParticleValues(db, keptGravity);
+			}
+			_keptParticles.Clear();
+		}
+	}
+
+	private static bool ReinitDynamicBone(DynamicBone_Ver02 db)
+	{
 		Type typeFromHandle = typeof(DynamicBone_Ver02);
 		string[] array = new string[5] { "SetupParticles", "ResetPosition", "InitLocalPosition", "InitTransforms", "ResetParticlesPosition" };
 		StringBuilder stringBuilder = new StringBuilder();
@@ -436,7 +526,10 @@ internal static class SbRig
 
 	private static bool LateUpdatePrefixInner(DynamicBone_Ver02 __instance)
 	{
-		if (__instance == null)
+		// Only a part this plugin registered is looked at: every other
+		// DynamicBone of the scene (a character the plugin is off for) goes
+		// on untouched, without even a bone name read.
+		if (__instance == null || !SbMain.GloballyEnabled || !_bulks.ContainsKey(__instance))
 		{
 			return true;
 		}
@@ -508,6 +601,22 @@ internal static class SbRig
 		{
 			return;
 		}
+		// Debug mode's heap sample: no worker job of any character runs
+		// while this tick is read, and its own job is waited for at once.
+		long alone = -1L;
+		if (owner.HeapWindow && SbAllocProbe.SampleAlone())
+		{
+			for (int i = 0; i < SbChara.LiveCharas.Count; i++)
+			{
+				SbChara c = SbChara.LiveCharas[i];
+				if (c != null)
+				{
+					c.JoinForSample();
+				}
+			}
+			alone = GC.GetTotalMemory(forceFullCollection: false);
+		}
+		long alloc = SbAllocProbe.Begin();
 		try
 		{
 			if (!owner.WritesSuspended)
@@ -533,6 +642,13 @@ internal static class SbRig
 		catch (Exception e)
 		{
 			SbMain.LogThrottledException("SbSkin.TickOwner", e);
+		}
+		SbAllocProbe.EndSoft(alloc);
+		if (alone >= 0)
+		{
+			long main = GC.GetTotalMemory(forceFullCollection: false);
+			owner.JoinForSample();
+			owner.AddHeapAlone(main - alone, GC.GetTotalMemory(forceFullCollection: false) - main);
 		}
 	}
 
@@ -581,6 +697,28 @@ internal static class SbRig
 		}
 	}
 
+	/// <summary>The shortest time a teleport's speed is measured over: a
+	/// frame at 60 fps (CaptureAnchorSnapshot).</summary>
+	private const float TeleportMinDt = 1f / 60f;
+
+	/// <summary>The longest stand-still that still counts as a pose waiting
+	/// for its next update (a source of 10 poses a second and up); longer,
+	/// the body has stopped (CaptureAnchorSnapshot).</summary>
+	private const float TeleportHoldMax = 0.1f;
+
+	/// <summary>The anchor's pose this frame against the last; a jump of
+	/// more than 8 m/s or 900°/s asks for a shell reset (a pose load,
+	/// Timeline's start, a scene change). The speed is the frame's step over
+	/// at least TeleportMinDt: a teleport is a jump in one step, and above
+	/// 60 fps one frame's small step - an animation's loop seam, a pose
+	/// source updating less often than the screen - divided by the short
+	/// frame would read as a jump and reset the butt to rest every loop
+	/// while a Timeline plays (141 fps: an 8° seam reads as 1100°/s). A pose
+	/// updated less often than the screen moves in steps with exact stand-
+	/// stills between them: its step is taken over the time since the pose
+	/// last moved (up to TeleportHoldMax), so a fast turn at 30 poses a
+	/// second reads the same speed at 30, 60 and 144 fps and resets nothing
+	/// at the higher rates.</summary>
 	private static void CaptureAnchorSnapshot(SbBulk bulk)
 	{
 		if (bulk.Anchor == null)
@@ -604,6 +742,7 @@ internal static class SbRig
 			value.PrevRot = bulk.Anchor.rotation;
 			value.CurrPos = value.PrevPos;
 			value.CurrRot = value.PrevRot;
+			value.HeldSec = 0f;
 			value.Init = true;
 		}
 		else
@@ -612,9 +751,12 @@ internal static class SbRig
 			value.PrevRot = value.CurrRot;
 			value.CurrPos = bulk.Anchor.position;
 			value.CurrRot = bulk.Anchor.rotation;
-			if (!SbUI.IsGroupDisabled(bulk))
+			bool still = value.CurrPos.x == value.PrevPos.x && value.CurrPos.y == value.PrevPos.y && value.CurrPos.z == value.PrevPos.z && value.CurrRot.x == value.PrevRot.x && value.CurrRot.y == value.PrevRot.y && value.CurrRot.z == value.PrevRot.z && value.CurrRot.w == value.PrevRot.w;
+			float held = ((value.HeldSec <= TeleportHoldMax) ? value.HeldSec : 0f);
+			value.HeldSec = (still ? (value.HeldSec + Time.deltaTime) : 0f);
+			if (!still && !SbUI.IsGroupDisabled(bulk))
 			{
-				float num = Mathf.Max(0.0001f, Time.deltaTime);
+				float num = Mathf.Max(TeleportMinDt, Time.deltaTime + held);
 				float num2 = SbUnits.LenToM((value.CurrPos - value.PrevPos).magnitude) / num;
 				float num3 = Quaternion.Angle(value.PrevRot, value.CurrRot) / num;
 				if (num2 > 8f || num3 > 900f)
@@ -645,11 +787,13 @@ internal static class SbRig
 		}
 		_liveLastRealtime = realtimeSinceStartup;
 		_liveLastFrame = frameCount;
+		int owners = 0;
 		for (int i = 0; i < _ownerScratch.Count; i++)
 		{
 			SbChara sbChara = _ownerScratch[i];
 			if (!(sbChara == null))
 			{
+				owners++;
 				int num2 = Mathf.Max(1, sbChara.LiveFrames);
 				int num3 = Mathf.Max(1, sbChara.LiveFixedSteps);
 				StringBuilder liveSb = _liveSb;
@@ -698,6 +842,24 @@ internal static class SbRig
 					liveSb.Length = 200;
 				}
 				SbMain.Log.LogInfo(liveSb.ToString());
+				// The butt's, thighs' and belly's Soft contact since the last
+				// line: frames with it on, with the bodies' surfaces, touched;
+				// the deepest skin, the largest bend and imprint.
+				liveSb.Length = 0;
+				for (int r = 0; r < sbChara.LowerRegions.Count; r++)
+				{
+					SbSkinRegion lowerRegion = sbChara.LowerRegions[r];
+					SbLowerTissueVolume lowerVolume = ((lowerRegion != null && lowerRegion.Shell != null) ? (lowerRegion.Shell.Volume as SbLowerTissueVolume) : null);
+					string contactLine = ((lowerVolume != null) ? lowerVolume.TakeContactDiag() : null);
+					if (contactLine != null)
+					{
+						liveSb.Append((liveSb.Length == 0) ? ("[SoftBody][Contact] " + sbChara.name + " ") : " | ").Append(contactLine);
+					}
+				}
+				if (liveSb.Length > 0)
+				{
+					SbMain.Log.LogInfo(liveSb.ToString());
+				}
 				if (sbChara.LiveJobs > 0 || sbChara.LiveLateFrames > 0)
 				{
 					int num4 = Mathf.Max(1, sbChara.LiveJobs);
@@ -720,6 +882,12 @@ internal static class SbRig
 						.Append(sbChara.LiveJobMaxMs.ToString("F1"))
 						.Append(" wr=")
 						.Append((sbChara.LiveApplyMs / (float)num4).ToString("F2"))
+						.Append(" body=")
+						.Append((sbChara.LiveApplyBodyMs / (float)num4).ToString("F2"))
+						.Append(" cloth=")
+						.Append((sbChara.LiveApplyClothMs / (float)num4).ToString("F2"))
+						.Append(" still=")
+						.Append(sbChara.LiveUploadSkipsWin)
 						.Append(" fe=")
 						.Append((_frameEndMs / (float)Mathf.Max(1, _frameEndFrames)).ToString("F2"))
 						.Append(" lanes=")
@@ -729,8 +897,128 @@ internal static class SbRig
 				sbChara.ResetLiveWindow();
 			}
 		}
+		// No character with the plugin on: nothing was measured, the
+		// counters start again without a line of zeros.
+		if (owners > 0)
+		{
+			LogCostLine(frameCount - _costLastFrame);
+		}
+		else
+		{
+			CostReset();
+		}
+		_costLastFrame = frameCount;
 		_frameEndMs = 0f;
 		_frameEndFrames = 0;
+	}
+
+	private static int _costLastFrame;
+
+	/// <summary>The cost lines' counters start again, nothing logged.</summary>
+	private static void CostReset()
+	{
+		SbAllocProbe.ResetParts();
+		lock (SbVolume.SoftStatLock)
+		{
+			Array.Clear(SbVolume.SoftStageSum, 0, SbVolume.SoftStageSum.Length);
+			SbVolume.SoftRunSolves = (SbVolume.SoftSleptSolves = 0);
+			SbVolume.SoftRunMs = 0f;
+		}
+		SbAllocProbe.SoftKb = (SbAllocProbe.BonesKb = 0.0);
+	}
+
+	/// <summary>Debug: where the main thread's share goes, for all
+	/// characters - what the plugin's own main-thread work allocated per
+	/// frame, the breast refinement's cost per body write (moving averages),
+	/// and the breasts' soft contact solves run and skipped asleep.</summary>
+	private static void LogCostLine(int frames)
+	{
+		if (frames <= 0)
+		{
+			return;
+		}
+		int run;
+		int slept;
+		float runMs;
+		lock (SbVolume.SoftStatLock)
+		{
+			run = SbVolume.SoftRunSolves;
+			slept = SbVolume.SoftSleptSolves;
+			runMs = SbVolume.SoftRunMs;
+		}
+		StringBuilder sb = _liveSb;
+		sb.Length = 0;
+		sb.Append("[SoftBody][Cost] main thread per frame: plugin allocated ")
+			.Append(((SbAllocProbe.SoftKb + SbAllocProbe.BonesKb) / (double)frames).ToString("F1"))
+			.Append(" KB (mesh ")
+			.Append((SbAllocProbe.SoftKb / (double)frames).ToString("F1"))
+			.Append(", bones ")
+			.Append((SbAllocProbe.BonesKb / (double)frames).ToString("F1"))
+			.Append(") | breast refinement per body write: base+fine ")
+			.Append(SbContactRefineMesh.StatExtend.ToString("F2"))
+			.Append(" ms (fine ")
+			.Append(SbContactRefineMesh.StatApply.ToString("F2"))
+			.Append(": ")
+			.Append(SbContactRefineMesh.FinePartsText())
+			.Append("), exact skin ")
+			.Append(SbContactRefineMesh.StatSkin.ToString("F2"))
+			.Append(" ms, Unity write ")
+			.Append(SbSoft.CostWriteMs.ToString("F2"))
+			.Append(" ms, followers ")
+			.Append(SbSoft.CostFollowMs.ToString("F2"))
+			.Append(" ms, scene objects listed again every ")
+			.Append(SbObjectScene.RescanSec.ToString("0"))
+			.Append(" s: last ")
+			.Append(SbObjectScene.ScanMs.ToString("F1"))
+			.Append(" ms | breast soft contact: ")
+			.Append(run)
+			.Append(" solves run (")
+			.Append((runMs / (float)Mathf.Max(1, run)).ToString("F2"))
+			.Append(" ms each), ")
+			.Append(slept)
+			.Append(" asleep");
+		SbMain.Log.LogInfo(sb.ToString());
+		sb.Length = 0;
+		sb.Append("[SoftBody][CostParts] per frame, heap growth / time / calls: ");
+		SbAllocProbe.AppendParts(sb, frames);
+		sb.Append(" || breast soft contact per solve, ms: prep ");
+		lock (SbVolume.SoftStatLock)
+		{
+			double[] st = SbVolume.SoftStageSum;
+			double n = Math.Max(1, run);
+			sb.Append((st[4] / n).ToString("F2")).Append(" (grid ").Append((st[7] / n).ToString("F2")).Append(", hits ").Append((st[8] / n).ToString("F2"))
+				.Append("), frames ").Append((st[6] / n).ToString("F2"))
+				.Append(", line needs ").Append((st[0] / n).ToString("F2"))
+				.Append(", depth needs ").Append((st[1] / n).ToString("F2"))
+				.Append(", stage 2 ").Append((st[2] / n).ToString("F2"))
+				.Append(", stage 3 ").Append((st[3] / n).ToString("F2"))
+				.Append(", coarse (sum of the above) ").Append((st[9] / n).ToString("F2"))
+				.Append(", fine ").Append((st[10] / n).ToString("F2"))
+				.Append(" (slide ").Append((st[11] / n).ToString("F2"))
+				.Append("), after ").Append((st[5] / n).ToString("F2"))
+				.Append(" | line needs: refine ").Append((st[12] / n).ToString("F2"))
+				.Append(", surface ").Append((st[13] / n).ToString("F2"))
+				.Append(", objects ").Append((st[14] / n).ToString("F2"))
+				.Append(", smoothing ").Append((st[15] / n).ToString("F2"))
+				.Append(", merge ").Append((st[16] / n).ToString("F2"))
+				.Append(" | after: couple ").Append((st[17] / n).ToString("F2"))
+				.Append(", rebound ").Append((st[18] / n).ToString("F2"))
+				.Append(", rise ").Append((st[19] / n).ToString("F2"))
+				.Append(", object hold ").Append((st[20] / n).ToString("F2"))
+				.Append(" | fine: refine ").Append((st[28] / n).ToString("F2"))
+				.Append(", setup ").Append((st[21] / n).ToString("F2"))
+				.Append(", rows ").Append((st[22] / n).ToString("F2"))
+				.Append(", gaps ").Append((st[23] / n).ToString("F2"))
+				.Append(", prepare ").Append((st[29] / n).ToString("F2"))
+				.Append(", iterate ").Append((st[24] / n).ToString("F2"))
+				.Append(" (").Append((st[26] / n).ToString("F1")).Append(" sweeps, ")
+				.Append((st[27] / n).ToString("F0")).Append(" active), publish ").Append((st[25] / n).ToString("F2"));
+			Array.Clear(st, 0, st.Length);
+			SbVolume.SoftRunSolves = (SbVolume.SoftSleptSolves = 0);
+			SbVolume.SoftRunMs = 0f;
+		}
+		SbMain.Log.LogInfo(sb.ToString());
+		SbAllocProbe.SoftKb = (SbAllocProbe.BonesKb = 0.0);
 	}
 
 	private static void AppendLiveUnit(StringBuilder sb, SbRegionUnit unit, string label, bool full)
@@ -765,7 +1053,7 @@ internal static class SbRig
 		float realtimeSinceStartup = Time.realtimeSinceStartup;
 		DetectAndHandleTeleports();
 		_ownerScratch.Clear();
-		foreach (SbBulk value in _bulks.Values)
+		foreach (SbBulk value in _bulkValues)
 		{
 			if (!(value.Owner == null) && !value.Owner.WritesSuspended && !_ownerScratch.Contains(value.Owner))
 			{
@@ -783,7 +1071,7 @@ internal static class SbRig
 			_ownerScratch[i].LiveFixedSteps++;
 		}
 		_diagTimerLive += Time.fixedDeltaTime;
-		if (_diagTimerLive >= 1f)
+		if (_diagTimerLive >= 30f)
 		{
 			_diagTimerLive = 0f;
 			if (SbMain.DiagnosticLogEnabled)
@@ -792,6 +1080,8 @@ internal static class SbRig
 			}
 			else
 			{
+				CostReset();
+				_costLastFrame = Time.frameCount;
 				foreach (SbChara item in _ownerScratch)
 				{
 					item.ResetLiveWindow();
@@ -800,17 +1090,8 @@ internal static class SbRig
 				_liveLastFrame = -1;
 			}
 		}
-		_diagTimer2 += Time.fixedDeltaTime;
-		if (_diagTimer2 >= 2f)
-		{
-			_diagTimer2 = 0f;
-			if (SbMain.DiagnosticLogEnabled)
-			{
-				LogShellDiagnostics();
-			}
-		}
 		_diagTimer10 += Time.fixedDeltaTime;
-		if (_diagTimer10 >= 10f)
+		if (_diagTimer10 >= 60f)
 		{
 			_diagTimer10 = 0f;
 			FinishDiagnosticWindow();
@@ -820,7 +1101,7 @@ internal static class SbRig
 	internal static void RequestRebuildAllCharacters(string reason)
 	{
 		List<SbChara> list = new List<SbChara>();
-		foreach (SbBulk value in _bulks.Values)
+		foreach (SbBulk value in _bulkValues)
 		{
 			if (value.Owner != null && !list.Contains(value.Owner))
 			{
@@ -848,7 +1129,7 @@ internal static class SbRig
 	{
 		_teleportOwners.Clear();
 		_teleportSnapshots.Clear();
-		foreach (SbBulk value2 in _bulks.Values)
+		foreach (SbBulk value2 in _bulkValues)
 		{
 			if (value2.Built && !value2.Suspended && !(value2.Owner == null) && !value2.Owner.WritesSuspended && !(value2.Anchor == null) && !SbUI.IsGroupDisabled(value2) && _anchorSnapshots.TryGetValue(value2.Anchor, out var value) && value != null && value.Init && value.TeleportPending)
 			{
@@ -876,7 +1157,7 @@ internal static class SbRig
 		{
 			return;
 		}
-		foreach (SbBulk value3 in _bulks.Values)
+		foreach (SbBulk value3 in _bulkValues)
 		{
 			if (!(value3.Owner == null) && _teleportOwners.Contains(value3.Owner) && value3.Built && !value3.Suspended)
 			{
@@ -948,7 +1229,7 @@ internal static class SbRig
 	private static void LogPeriodicDiagnostics()
 	{
 		List<SbChara> list = new List<SbChara>();
-		foreach (SbBulk value in _bulks.Values)
+		foreach (SbBulk value in _bulkValues)
 		{
 			if (value.Owner != null && !list.Contains(value.Owner))
 			{
@@ -960,7 +1241,7 @@ internal static class SbRig
 			SbChara sbChara = list[i];
 			int num = Mathf.Max(1, sbChara.StageFrameCount);
 			SbMain.Log.LogInfo("[SoftBody][Diag] " + sbChara.name + " shell displacement peak=" + sbChara.PeakSoftDispMm.ToString("F2") + "mm LateUpdate cost=" + sbChara.PeakLateUpdateMs.ToString("F2") + "ms FixedUpdate cost=" + sbChara.PeakFixedUpdateMs.ToString("F2") + "ms");
-			SbMain.Log.LogInfo("[SoftBody][Perf] " + sbChara.name + " LateUpdate per-stage average (frames=" + num + "): pure skin=" + (sbChara.StagePureSkinMs / (float)num).ToString("F2") + "ms v4 shell (target+solve)=" + (sbChara.StageShellSolveMs / (float)num).ToString("F2") + "ms transfer=" + (sbChara.StageTransferMs / (float)num).ToString("F2") + "ms normals+tangents=" + (sbChara.StageNormalTangentMs / (float)num).ToString("F2") + "ms mesh write=" + (sbChara.StageMeshWriteMs / (float)num).ToString("F2") + "ms clothes=" + (sbChara.StageClothMs / (float)num).ToString("F2") + "ms | LateUpdate avg=" + (sbChara.StageLateUpdateTotalMs / (float)num).ToString("F2") + "ms | LateUpdate peak=" + sbChara.PeakLateUpdateMs.ToString("F2") + "ms FixedUpdate peak=" + sbChara.PeakFixedUpdateMs.ToString("F2") + "ms" + SbSkin.DescribeAffectedCounts(sbChara) + SbWorkers.TakeDiag(num));
+			SbMain.Log.LogInfo("[SoftBody][Perf] " + sbChara.name + " LateUpdate per-stage average (frames=" + num + "): pure skin=" + (sbChara.StagePureSkinMs / (float)num).ToString("F2") + "ms shell (target+solve)=" + (sbChara.StageShellSolveMs / (float)num).ToString("F2") + "ms transfer=" + (sbChara.StageTransferMs / (float)num).ToString("F2") + "ms normals+tangents=" + (sbChara.StageNormalTangentMs / (float)num).ToString("F2") + "ms mesh write=" + (sbChara.StageMeshWriteMs / (float)num).ToString("F2") + "ms clothes=" + (sbChara.StageClothMs / (float)num).ToString("F2") + "ms | LateUpdate avg=" + (sbChara.StageLateUpdateTotalMs / (float)num).ToString("F2") + "ms | LateUpdate peak=" + sbChara.PeakLateUpdateMs.ToString("F2") + "ms FixedUpdate peak=" + sbChara.PeakFixedUpdateMs.ToString("F2") + "ms" + SbSkin.DescribeAffectedCounts(sbChara) + SbWorkers.TakeDiag(num));
 			string text = SbSkin.DescribeClothPerf(sbChara, resetAccum: true);
 			if (!string.IsNullOrEmpty(text))
 			{
@@ -977,30 +1258,11 @@ internal static class SbRig
 			long totalMemory = GC.GetTotalMemory(forceFullCollection: false);
 			long num2 = ((_gcLastBytes >= 0) ? (totalMemory - _gcLastBytes) : 0);
 			_gcLastBytes = totalMemory;
-			SbMain.Log.LogInfo("[SoftBody][Diag] v5 GC: managed=" + ((double)totalMemory / 1048576.0).ToString("F1") + "MB delta (10 s)=" + ((double)num2 / 1024.0).ToString("F0") + "KB | async shell: hang=" + SbShellAsync.HangDetected);
+			SbMain.Log.LogInfo("[SoftBody][Diag] GC: managed=" + ((double)totalMemory / 1048576.0).ToString("F1") + "MB delta (60 s)=" + ((double)num2 / 1024.0).ToString("F0") + "KB | async shell: hang=" + SbShellAsync.HangDetected);
 		}
 		catch
 		{
 		}
 	}
 
-	private static void LogShellDiagnostics()
-	{
-		List<SbChara> list = new List<SbChara>();
-		foreach (SbBulk value in _bulks.Values)
-		{
-			if (value.Owner != null && !list.Contains(value.Owner))
-			{
-				list.Add(value.Owner);
-			}
-		}
-		for (int i = 0; i < list.Count; i++)
-		{
-			string text = SbSkin.DescribeShell(list[i]);
-			if (!string.IsNullOrEmpty(text))
-			{
-				SbMain.Log.LogInfo(text);
-			}
-		}
-	}
 }

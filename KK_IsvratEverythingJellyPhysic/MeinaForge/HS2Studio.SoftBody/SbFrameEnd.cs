@@ -30,6 +30,14 @@ internal sealed class SbFrameEnd : MonoBehaviour
 		{
 			SbMain.LogThrottledException("SbFrameEnd.LateUpdate", e);
 		}
+		try
+		{
+			SbSkin.FinishSameFrameJobs();
+		}
+		catch (Exception e3)
+		{
+			SbMain.LogThrottledException("SbFrameEnd.SameFrame", e3);
+		}
 		SbRig.NoteFrameEnd((float)((double)(Stopwatch.GetTimestamp() - timestamp) * 1000.0 / (double)Stopwatch.Frequency));
 		try
 		{

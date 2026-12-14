@@ -1,4 +1,4 @@
-Audit of IsvratEverythingJellyPhysic.dll (IsvratEverythingJellyPhysic 1.0.0.0)
+Audit of IsvratEverythingJellyPhysic.dll (IsvratEverythingJellyPhysic 2.0.0.0)
 
 Referenced assemblies:
   mscorlib 2.0.0.0
@@ -32,7 +32,6 @@ Namespaces used from other assemblies:
   HarmonyLib  [0Harmony]
   KKAPI  [KKAPI]
   KKAPI.Chara  [KKAPI]
-  KKAPI.Maker  [KKAPI]
   KKAPI.Studio  [KKAPI]
   KKAPI.Studio.SaveLoad  [KKAPI]
   KKAPI.Utilities  [KKAPI]

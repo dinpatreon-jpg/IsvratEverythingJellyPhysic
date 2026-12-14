@@ -208,12 +208,15 @@ internal static class SbShellAsync
 			long num = timestamp;
 			long num2 = timestamp;
 			int started = 0;
+			SbAllocProbe.Span partAt = SbAllocProbe.Open();
 			try
 			{
 				if (job.BeforeSolve != null)
 				{
 					job.BeforeSolve(job);
 				}
+				SbAllocProbe.Close(SbAllocProbe.Skin, partAt);
+				partAt = SbAllocProbe.Open();
 				num = Stopwatch.GetTimestamp();
 				if (job.ParIdx == null || job.ParIdx.Length < job.Count)
 				{
@@ -260,6 +263,8 @@ internal static class SbShellAsync
 				}
 			}
 			num2 = Stopwatch.GetTimestamp();
+			SbAllocProbe.Close(SbAllocProbe.Solve, partAt);
+			partAt = SbAllocProbe.Open();
 			if (job.Error == null && _hang)
 			{
 				job.Error = new OperationCanceledException("SoftBody: a hang was declared - the frame's mapping is not run");
@@ -276,6 +281,7 @@ internal static class SbShellAsync
 				}
 			}
 			long timestamp2 = Stopwatch.GetTimestamp();
+			SbAllocProbe.Close(SbAllocProbe.Map, partAt);
 			job.BeforeMs = (float)((double)(num - timestamp) * TickToMs);
 			job.SolvePhaseMs = (float)((double)(num2 - num) * TickToMs);
 			job.AfterMs = (float)((double)(timestamp2 - num2) * TickToMs);

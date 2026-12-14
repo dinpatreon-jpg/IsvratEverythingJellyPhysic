@@ -587,9 +587,15 @@ internal sealed class SbSkinnedNormals
 		}
 	}
 
+	/// <summary>Faces the deformation turned over (their deformed normal
+	/// against their own), summed over frames until the log reads them
+	/// (SbSkin's tears line).</summary>
+	internal static int FoldedFaces;
+
 	private void FaceChunk(int chunk)
 	{
 		SbWorkers.ChunkRange(nativeFaces.Length, chunks, chunk, out var start, out var end);
+		int folded = 0;
 		for (int i = start; i < end; i++)
 		{
 			int num = i * 3;
@@ -601,6 +607,10 @@ internal sealed class SbSkinnedNormals
 			bool flag = vector.sqrMagnitude > 1E-20f && vector2.sqrMagnitude > 1E-20f;
 			nativeFaces[i] = (flag ? (vector / (float)Math.Sqrt(vector.sqrMagnitude)) : Vector3.zero);
 			deformedFaces[i] = (flag ? (vector2 / (float)Math.Sqrt(vector2.sqrMagnitude)) : Vector3.zero);
+			if (flag && Vector3.Dot(vector, vector2) < 0f)
+			{
+				folded++;
+			}
 			if (flag && anyDent && DentFace(jobApplier, num2, num3, num4))
 			{
 				float num5 = Vector3.Dot(nativeFaces[i], deformedFaces[i]);
@@ -615,6 +625,10 @@ internal sealed class SbSkinnedNormals
 				deformedFaces[i] = nativeFaces[i];
 			}
 			activeFaces[i] = moved[num2] || moved[num3] || moved[num4];
+		}
+		if (folded > 0)
+		{
+			System.Threading.Interlocked.Add(ref FoldedFaces, folded);
 		}
 	}
 

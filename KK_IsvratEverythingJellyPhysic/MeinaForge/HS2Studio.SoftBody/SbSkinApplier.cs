@@ -114,6 +114,34 @@ internal sealed class SbSkinApplier
 
 	internal float ClothMaxUnits;
 
+	/// <summary>The body split into 64 areas of neighbouring points for the
+	/// garment field (SbSkin.RunClothField): each body point's area. A
+	/// garment row whose areas did not change keeps its field.</summary>
+	internal byte[] ClothAreaOf;
+
+	internal int ClothAreaSig = -1;
+
+	/// <summary>The body's motion and fine contact as the garment field
+	/// stage last read them, to find the areas that changed.</summary>
+	internal Vector3[] ClothSeenDisp;
+
+	internal Vector3[] ClothSeenFine;
+
+	internal bool ClothSeenOk;
+
+	internal bool ClothSeenContactOn;
+
+	/// <summary>Garment field stage runs so far (SbClothRows.LastRun).</summary>
+	internal int ClothFieldRun;
+
+	/// <summary>Garment field rows seen and walked, and body points read, in
+	/// the diagnostics window.</summary>
+	internal long ClothFieldRows;
+
+	internal long ClothFieldWalked;
+
+	internal long ClothFieldPoints;
+
 	internal Vector3[] ContactDispAtVert;
 
 	internal Vector3[] ContactFineAtVert;
@@ -194,9 +222,37 @@ internal sealed class SbSkinApplier
 
 	internal List<int> SkinUnderPrev = new List<int>();
 
+	/// <summary>Scratch of SbSkin.SkinUnderSpread by local vertex: the hold
+	/// carried out from the held skin, how many inner neighbours carried it
+	/// and the call that reached it last (SkinUnderSpreadCall); the ring
+	/// being reached and the one it is reached from.</summary>
+	internal Vector3[] SkinUnderSrc;
+
+	internal int[] SkinUnderHits;
+
+	internal int[] SkinUnderSeen;
+
+	internal int SkinUnderSpreadCall;
+
+	internal List<int> SkinUnderFront = new List<int>();
+
+	internal List<int> SkinUnderNext = new List<int>();
+
 	internal SbSkin.SbSkinUnderGroups SkinUnderGroups;
 
-	internal int ContactUnderHold;
+	/// <summary>Seconds the garment under a garment is still held after the
+	/// touch on it ends (ContactUnderTick).</summary>
+	internal float ContactUnderHold;
+
+	/// <summary>Game seconds of this body's solves, summed on the main thread
+	/// before each solve; ClothClockAt is the sum the clothes last ran at.
+	/// Their difference is the time one clothes pass stands for, whatever
+	/// the frame rate, the stride or the clothes interval.</summary>
+	internal double ClothClock;
+
+	internal double ClothClockAt = -1.0;
+
+	internal float ClothPassDt;
 
 	internal int ContactUnderClock;
 }

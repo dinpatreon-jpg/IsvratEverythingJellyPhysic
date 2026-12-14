@@ -15,8 +15,6 @@ internal sealed class SbSkinPipe
 
 	internal bool Par;
 
-	internal bool DoTangents;
-
 	internal bool BodyWritten;
 
 	internal bool Applied;

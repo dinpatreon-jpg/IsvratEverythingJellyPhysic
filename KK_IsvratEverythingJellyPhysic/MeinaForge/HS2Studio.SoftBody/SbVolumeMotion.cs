@@ -9,8 +9,6 @@ internal sealed class SbVolumeMotion
 	{
 		internal SbVolumeCore.Snapshot Drive;
 
-		internal SbVolumeCore.Snapshot Body;
-
 		internal SbV3[][] Data;
 
 		internal SbV3[] LayerData;
@@ -20,8 +18,6 @@ internal sealed class SbVolumeMotion
 		internal float[] MotionProfileData;
 
 		internal double[] DriveMemory;
-
-		internal double[] BodyMemory;
 
 		internal float Amount;
 
@@ -37,30 +33,22 @@ internal sealed class SbVolumeMotion
 
 		internal float ReboundVelocity;
 
+		internal float QuietTime;
+
 		internal bool Ready;
 	}
 
 	internal readonly SbVolumeCore Drive;
 
-	internal readonly SbVolumeCore Body;
-
 	internal readonly SbVolumeCore Pose;
 
 	internal readonly SbMembrane DriveSkin;
 
-	internal readonly SbMembrane BodySkin;
-
 	internal readonly SbRheology DriveMemory;
-
-	internal readonly SbRheology BodyMemory;
 
 	internal SbTissueStructure DriveStructure;
 
-	internal SbTissueStructure BodyStructure;
-
 	internal SbLayeredSupport DriveLayers;
-
-	internal SbLayeredSupport BodyLayers;
 
 	internal SbReboundProfile ReboundProfile;
 
@@ -90,17 +78,9 @@ internal sealed class SbVolumeMotion
 
 	internal bool Ready;
 
-	internal float PoseCorrectionRms;
-
-	internal int ContactSteps;
-
-	internal float ContactMs;
-
 	internal float MaxDisplacement;
 
 	internal float MinJ = 1f;
-
-	internal float MaxJ = 1f;
 
 	internal SbSurfaceGuard Surface;
 
@@ -111,6 +91,41 @@ internal sealed class SbVolumeMotion
 	internal SbContourGuard Contour;
 
 	internal float GeometricStrainLimit = 1.6f;
+
+	/// <summary>The amount the motion is drawn with (AmountOf): as asked up
+	/// to AmountFree, and past it AmountFree times the square root of how
+	/// far past - an amount asked at four times AmountFree is drawn at
+	/// twice. It grows with every percent of the strength. AmountTop bounds
+	/// a value no setting reaches.</summary>
+	internal const float AmountFree = 6f;
+
+	internal const float AmountTop = 24f;
+
+	internal static float AmountOf(float asked)
+	{
+		if (!(asked > 0f))
+		{
+			return 0f;
+		}
+		if (asked <= AmountFree)
+		{
+			return asked;
+		}
+		return Math.Min(AmountTop, AmountFree * (float)Math.Sqrt(asked / AmountFree));
+	}
+
+	/// <summary>An amount above 1 draws more motion than the volume makes.
+	/// Every node's displacement times the amount multiplies the relief of
+	/// the shape as well - the dents, the folds, the flattening - and under
+	/// a large swing the breast stops being round. So every node takes the
+	/// amount only up to RoundTop (a soft top, plus RoundFree under a small
+	/// swing, where the relief is small), and the rest of the amount moves
+	/// the volume as a whole: its mean shift (WholeShift) times each node's
+	/// motion weight, from nothing at the chest to all of it at the tip.
+	/// The swing is the amount's, the shape is the volume's own.</summary>
+	internal static float RoundTop = 1.35f;
+
+	internal static float RoundFree = 2f;
 
 	/// <summary>Share (0..1) of the drawn breast's backward motion
 	/// toward the chest that is taken out - the breast swings and sways but
@@ -144,9 +159,9 @@ internal sealed class SbVolumeMotion
 		{
 			quietTime = Math.Min(quietTime + dt, 60f);
 		}
-		else if (peak > WakeAccel || Drive.ExternalAwake)
+		else if (peak > WakeAccel)
 		{
-			// Moving again, or something pushes it: its swing is its own.
+			// Moving again: its swing is its own.
 			quietTime = 0f;
 		}
 		float k = (quietTime - SettleDelay) / SettleRamp;
@@ -156,25 +171,16 @@ internal sealed class SbVolumeMotion
 	internal SbVolumeMotion(SbV3[] rest, int[] indices, bool[] pins, int[] cells)
 	{
 		Drive = new SbVolumeCore(rest, indices, pins, cells);
-		Body = new SbVolumeCore(rest, indices, pins, cells);
 		Pose = new SbVolumeCore(rest, indices, pins, cells);
 		DriveSkin = new SbMembrane(Drive);
-		BodySkin = new SbMembrane(Body);
 		DriveMemory = new SbRheology(Drive);
-		BodyMemory = new SbRheology(Body);
-		Drive.ZonalVolume = (Body.ZonalVolume = true);
+		Drive.ZonalVolume = true;
 		Drive.SurfaceElasticity = delegate(float h)
 		{
 			DriveSkin.Project(h);
 		};
-		Body.SurfaceElasticity = delegate(float h)
-		{
-			BodySkin.Project(h);
-		};
 		Drive.Viscoelasticity = DriveMemory.Project;
-		Body.Viscoelasticity = BodyMemory.Project;
 		Drive.EndElasticity = DriveMemory.End;
-		Body.EndElasticity = BodyMemory.End;
 		Drive.BeginElasticity = delegate(float h)
 		{
 			DriveSkin.Begin();
@@ -188,19 +194,6 @@ internal sealed class SbVolumeMotion
 				DriveLayers.Begin();
 			}
 		};
-		Body.BeginElasticity = delegate(float h)
-		{
-			BodySkin.Begin();
-			BodyMemory.Begin(h);
-			if (BodyStructure != null)
-			{
-				BodyStructure.Begin();
-			}
-			if (BodyLayers != null)
-			{
-				BodyLayers.Begin();
-			}
-		};
 		Q = new SbV3[rest.Length];
 		Velocity = new SbV3[rest.Length];
 		previousQ = new SbV3[rest.Length];
@@ -210,7 +203,6 @@ internal sealed class SbVolumeMotion
 	{
 		EnsureStructure(cage);
 		DriveStructure.Configure(contrast, fibers, mu, hardening);
-		BodyStructure.Configure(contrast, fibers, mu, hardening);
 	}
 
 	private void EnsureStructure(SbVolumeCage cage)
@@ -218,9 +210,7 @@ internal sealed class SbVolumeMotion
 		if (DriveStructure == null)
 		{
 			DriveStructure = new SbTissueStructure(Drive, DriveMemory, cage);
-			BodyStructure = new SbTissueStructure(Body, BodyMemory, cage);
 			Drive.InternalElasticity = DriveStructure.Project;
-			Body.InternalElasticity = BodyStructure.Project;
 		}
 	}
 
@@ -228,33 +218,25 @@ internal sealed class SbVolumeMotion
 	{
 		EnsureStructure(cage);
 		DriveStructure.ConfigureSpatial(variation, localResponse, material.Mu, material.Hardening);
-		BodyStructure.ConfigureSpatial(variation, localResponse, material.Mu, material.Hardening);
 		DriveStructure.SetChestSupport(cage.ChestSupport);
-		BodyStructure.SetChestSupport(cage.ChestSupport);
 		if (DriveLayers == null)
 		{
-			Array.Copy(Drive.MotionWeight, Body.MotionWeight, Drive.MotionWeight.Length);
-			Body.SetDensity(Drive.Density);
 			DriveLayers = new SbLayeredSupport(Drive, cage);
-			BodyLayers = new SbLayeredSupport(Body, cage);
 			ReboundProfile = new SbReboundProfile(cage);
 			MotionProfile = new SbMotionProfile(cage, Drive);
 			Curvature = new SbCurvatureGuard(cage);
 			CurvatureGradient = new SbCurvatureGradient(cage);
 			Drive.StructuredSupport = DriveLayers.Project;
-			Body.StructuredSupport = BodyLayers.Project;
 			Drive.InternalDamping = DriveLayers.Dissipate;
-			Body.InternalDamping = BodyLayers.Dissipate;
 		}
 		DriveLayers.ConfigureDirections(mobility, vertical, horizontal, forward);
-		BodyLayers.ConfigureDirections(mobility, vertical, horizontal, forward);
-		DriveSkin.DirectionalStiffness = (BodySkin.DirectionalStiffness = DriveLayers.DirectionalStiffness);
-		Drive.FiberToe = (Body.FiberToe = 0.2f);
+		DriveSkin.DirectionalStiffness = DriveLayers.DirectionalStiffness;
+		Drive.FiberToe = 0.2f;
 	}
 
 	internal void Reset(float amount)
 	{
-		Amount = Math.Max(0f, Math.Min(6f, amount));
+		Amount = Math.Max(0f, Math.Min(AmountTop, amount));
 		AmountVelocity = 0f;
 		Ready = true;
 		ReferenceEnvelope = 0f;
@@ -264,7 +246,6 @@ internal sealed class SbVolumeMotion
 		if (DriveLayers != null)
 		{
 			DriveLayers.Reset();
-			BodyLayers.Reset();
 		}
 		if (ReboundProfile != null)
 		{
@@ -272,13 +253,10 @@ internal sealed class SbVolumeMotion
 		}
 		Drive.Reset();
 		DriveMemory.Reset();
-		BodyMemory.Reset();
-		Body.Ready = false;
 		quietTime = 0f;
 		Drive.SettleRate = 0f;
 		MaxSpeed = 0f;
 		MinJ = 1f;
-		MaxJ = 1f;
 		Array.Clear(Q, 0, Q.Length);
 		Array.Clear(Velocity, 0, Velocity.Length);
 		Array.Clear(previousQ, 0, previousQ.Length);
@@ -290,8 +268,9 @@ internal sealed class SbVolumeMotion
 		{
 			Reset(amount);
 		}
-		amount = Math.Max(0f, Math.Min(6f, amount));
-		float num = Math.Max(0f, Math.Min(0.1f, dt));
+		amount = Math.Max(0f, Math.Min(AmountTop, amount));
+		// The caller bounds the span (SbVolume.GridSteps).
+		float num = Math.Max(0f, Math.Min(SbClock.LongestSpan, dt));
 		float num2 = 32f;
 		float num3 = Amount - amount;
 		float num4 = (float)Math.Exp((0f - num2) * num);
@@ -313,7 +292,6 @@ internal sealed class SbVolumeMotion
 			ReboundGain = num6;
 			ReboundVelocity = 0f;
 		}
-		Drive.AllowSleep = true;
 		if (MotionProfile != null && MotionProfile.Advance(dt))
 		{
 			RefreshProfileMass();
@@ -339,29 +317,13 @@ internal sealed class SbVolumeMotion
 			ReboundProfile.Advance(dt);
 		}
 		BuildPose(Amount, dt);
-		SbV3[] x = Pose.X;
-		SbV3[] rest = Drive.Rest;
-		SbV3[] q = Body.Q;
-		bool ready = Body.Ready;
-		for (int i = 0; i < Q.Length; i++)
-		{
-			previousQ[i] = Q[i];
-			float num10 = 0f;
-			float num11 = 0f;
-			float num12 = 0f;
-			if (ready)
-			{
-				num10 = q[i].x;
-				num11 = q[i].y;
-				num12 = q[i].z;
-			}
-			Q[i].x = x[i].x - rest[i].x + num10;
-			Q[i].y = x[i].y - rest[i].y + num11;
-			Q[i].z = x[i].z - rest[i].z + num12;
-		}
+		Array.Copy(Q, previousQ, Q.Length);
 	}
 
-	internal void UpdateEnvelope(float dt)
+	/// <summary>The pose's motion as a whole: the shift that, times each
+	/// node's motion weight, is nearest the nodes' displacements by mass.
+	/// False when no node is free.</summary>
+	private bool WholeShift(out SbV3 shift)
 	{
 		double num = 0.0;
 		float num2 = 0f;
@@ -383,10 +345,21 @@ internal sealed class SbVolumeMotion
 				num4 += (x[i].z - rest[i].z) * num6;
 			}
 		}
-		if (!(num <= 0.0))
+		if (num <= 0.0)
 		{
-			float num7 = 1f / (float)num;
-			float num8 = (float)Math.Sqrt(new SbV3(num2 * num7, num3 * num7, num4 * num7).Sqr);
+			shift = default(SbV3);
+			return false;
+		}
+		float num7 = 1f / (float)num;
+		shift = new SbV3(num2 * num7, num3 * num7, num4 * num7);
+		return true;
+	}
+
+	internal void UpdateEnvelope(float dt)
+	{
+		if (WholeShift(out var shift))
+		{
+			float num8 = (float)Math.Sqrt(shift.Sqr);
 			float num9 = 1f - (float)Math.Exp((0f - Math.Max(0f, dt)) / ((num8 > ReferenceEnvelope) ? 0.12f : 3f));
 			ReferenceEnvelope += (num8 - ReferenceEnvelope) * num9;
 		}
@@ -394,7 +367,6 @@ internal sealed class SbVolumeMotion
 
 	internal void BuildPose(float amount, float envelopeDt = 0f)
 	{
-		float num = amount;
 		Array.Copy(Drive.Rest, Pose.Rest, Drive.Rest.Length);
 		Array.Copy(Drive.Tets, Pose.Tets, Drive.Tets.Length);
 		Array.Copy(Drive.InvMass, Pose.InvMass, Drive.InvMass.Length);
@@ -409,11 +381,18 @@ internal sealed class SbVolumeMotion
 			UpdateEnvelope(envelopeDt);
 		}
 		bool flag2 = MotionProfile != null && MotionProfile.ApplyAmount(Pose.X, Drive.Rest, CurvatureGradient);
-		if (amount > 1f && Drive.SupportHz > 0f)
+		float each = amount;
+		if (amount > 1f)
 		{
 			double num2 = ReferenceEnvelope / Math.Max(0.012f, Drive.MotionScale * ((DriveLayers != null) ? 0.29f : 0.25f));
 			double num3 = num2 * num2;
-			amount = 1f + (amount - 1f) / (float)Math.Sqrt(1.0 + 8.0 * num3 * num3);
+			double large = 1.0 + 8.0 * num3 * num3;
+			if (Drive.SupportHz > 0f)
+			{
+				amount = 1f + (amount - 1f) / (float)Math.Sqrt(large);
+			}
+			float top = RoundTop + RoundFree / (float)large - 1f;
+			each = (top > 1E-06f) ? (1f + top * (float)Math.Tanh((amount - 1f) / top)) : 1f;
 		}
 		AppliedAmount = amount;
 		Pose.ZoneVolume = Drive.MeasureVolume();
@@ -425,11 +404,26 @@ internal sealed class SbVolumeMotion
 		{
 			SbV3[] x = Pose.X;
 			SbV3[] rest = Drive.Rest;
-			for (int j = 0; j < Q.Length; j++)
+			if (amount > each && WholeShift(out var whole))
 			{
-				x[j].x = rest[j].x + (x[j].x - rest[j].x) * amount;
-				x[j].y = rest[j].y + (x[j].y - rest[j].y) * amount;
-				x[j].z = rest[j].z + (x[j].z - rest[j].z) * amount;
+				whole *= amount - each;
+				float[] motionWeight = Drive.MotionWeight;
+				for (int j = 0; j < Q.Length; j++)
+				{
+					float w = motionWeight[j];
+					x[j].x = rest[j].x + (x[j].x - rest[j].x) * each + whole.x * w;
+					x[j].y = rest[j].y + (x[j].y - rest[j].y) * each + whole.y * w;
+					x[j].z = rest[j].z + (x[j].z - rest[j].z) * each + whole.z * w;
+				}
+			}
+			else
+			{
+				for (int j = 0; j < Q.Length; j++)
+				{
+					x[j].x = rest[j].x + (x[j].x - rest[j].x) * amount;
+					x[j].y = rest[j].y + (x[j].y - rest[j].y) * amount;
+					x[j].z = rest[j].z + (x[j].z - rest[j].z) * amount;
+				}
 			}
 			Pose.ZoneVolume = Drive.TotalVolume + Math.Min(1f, amount) * (Pose.ZoneVolume - Drive.TotalVolume);
 		}
@@ -464,26 +458,6 @@ internal sealed class SbVolumeMotion
 				}
 			}
 		}
-		double num4 = 0.0;
-		SbV3[] x2 = Pose.X;
-		SbV3[] q = Pose.Q;
-		SbV3[] rest2 = Drive.Rest;
-		SbV3[] q2 = Drive.Q;
-		for (int k = 0; k < Q.Length; k++)
-		{
-			float num5 = x2[k].x - rest2[k].x;
-			float num6 = x2[k].y - rest2[k].y;
-			float num7 = x2[k].z - rest2[k].z;
-			q[k].x = num5;
-			q[k].y = num6;
-			q[k].z = num7;
-			float num8 = num5 - q2[k].x * num;
-			float num9 = num6 - q2[k].y * num;
-			float num10 = num7 - q2[k].z * num;
-			num4 += (double)(num8 * num8 + num9 * num9 + num10 * num10);
-		}
-		PoseCorrectionRms = (float)Math.Sqrt(num4 / (double)Q.Length);
-		Pose.Diagnose();
 	}
 
 	private void ProjectPose(float strainLimit, bool amplified = true)
@@ -560,87 +534,36 @@ internal sealed class SbVolumeMotion
 		return new SbV3(num * num6, num2 * num6, num3 * num6);
 	}
 
-	internal void Resolve(float dt, float mu, float bulk, float viscosity, bool hasContacts)
+	/// <summary>The shape to show: the share mix of the way from the
+	/// solve before the last one to the last one (SbVolume.GridSteps; 1 =
+	/// the last solve itself).</summary>
+	internal void Shown(SbV3[] into, float mix)
 	{
-		long timestamp = Stopwatch.GetTimestamp();
-		bool flag = false;
-		if (Body.Ready)
+		int n = Math.Min(into.Length, Q.Length);
+		if (!(mix < 1f))
 		{
-			for (int i = 0; i < Q.Length; i++)
-			{
-				if (flag)
-				{
-					break;
-				}
-				flag = Body.Q[i].Sqr > 1E-12f || Body.Velocity[i].Sqr > 1E-10f;
-			}
+			Array.Copy(Q, into, n);
+			return;
 		}
-		ContactSteps = 0;
-		if (hasContacts || flag)
+		for (int i = 0; i < n; i++)
 		{
-			Array.Copy(Pose.X, Body.Rest, Q.Length);
-			Array.Copy(Drive.Tets, Body.Tets, Drive.Tets.Length);
-			Body.BakeRest(Drive.Density);
-			for (int j = 0; j < Body.Tets.Length; j++)
-			{
-				Body.Tets[j].GuardVolume = Drive.Tets[j].Volume;
-			}
-			Array.Copy(Drive.InvMass, Body.InvMass, Drive.InvMass.Length);
-			Array.Copy(Drive.MotionWeight, Body.MotionWeight, Drive.MotionWeight.Length);
-			Body.LocalBulk = Drive.LocalBulk;
-			Body.Hardening = Drive.Hardening;
-			Body.Drag = Drive.Drag;
-			Body.LargeMotionDamping = Drive.LargeMotionDamping;
-			Body.SimulationHz = Drive.SimulationHz;
-			Body.MotionTimeScale = Drive.MotionTimeScale;
-			Body.SupportHz = Drive.SupportHz;
-			Body.ModalDamping = Drive.ModalDamping;
-			Body.ModalDecayRate = Drive.ModalDecayRate;
-			Body.SecondOrder = Drive.SecondOrder;
-			Body.FiberHardening = Drive.FiberHardening;
-			Body.FiberToe = Drive.FiberToe;
-			Body.AxisX = Drive.AxisX;
-			Body.AxisZ = Drive.AxisZ;
-			Body.MotionScale = Drive.MotionScale;
-			Body.RecoilLoss = 0f;
-			Body.AllowSleep = false;
-			Body.InputResponseTime = Drive.InputResponseTime;
-			Body.WorkAwareDamping = Drive.WorkAwareDamping;
-			BodyMemory.Modulus = DriveMemory.Modulus;
-			BodyMemory.RelaxationTime = DriveMemory.RelaxationTime;
-			BodySkin.Refit();
-			BodyMemory.Refit();
-			if (BodyStructure != null)
-			{
-				BodyStructure.Refit();
-			}
-			if (BodyLayers != null)
-			{
-				BodyLayers.Refit(mu);
-			}
-			if (!Body.Ready)
-			{
-				Body.Reset();
-				BodyMemory.Reset();
-			}
-			Body.Advance(dt, mu, bulk, viscosity, 0f, 2);
-			ContactSteps = Body.Steps;
-			for (int k = 0; k < Q.Length; k++)
-			{
-				Q[k] = Pose.X[k] - Drive.Rest[k] + Body.Q[k];
-			}
+			SbV3 a = previousQ[i];
+			SbV3 b = Q[i];
+			into[i].x = a.x + (b.x - a.x) * mix;
+			into[i].y = a.y + (b.y - a.y) * mix;
+			into[i].z = a.z + (b.z - a.z) * mix;
 		}
-		else
+	}
+
+	internal void Resolve(float dt)
+	{
+		SbV3[] x = Pose.X;
+		SbV3[] rest = Drive.Rest;
+		for (int l = 0; l < Q.Length; l++)
 		{
-			Body.Ready = false;
-			SbV3[] x = Pose.X;
-			SbV3[] rest = Drive.Rest;
-			for (int l = 0; l < Q.Length; l++)
-			{
-				Q[l].x = x[l].x - rest[l].x;
-				Q[l].y = x[l].y - rest[l].y;
-				Q[l].z = x[l].z - rest[l].z;
-			}
+			Q[l].x = x[l].x - rest[l].x;
+			Q[l].y = x[l].y - rest[l].y;
+			Q[l].z = x[l].z - rest[l].z;
 		}
 		MaxSpeed = 0f;
 		float num = ((dt > 0f) ? (1f / dt) : 0f);
@@ -661,14 +584,12 @@ internal sealed class SbVolumeMotion
 			MaxSpeed = Math.Max(MaxSpeed, (float)Math.Sqrt(num2 * num2 + num3 * num3 + num4 * num4));
 		}
 		Diagnose();
-		ContactMs = (float)((double)(Stopwatch.GetTimestamp() - timestamp) * 1000.0 / (double)Stopwatch.Frequency);
 	}
 
 	private void Diagnose()
 	{
 		MaxDisplacement = 0f;
 		MinJ = float.MaxValue;
-		MaxJ = float.MinValue;
 		for (int i = 0; i < Q.Length; i++)
 		{
 			float x = Q[i].x;
@@ -696,7 +617,6 @@ internal sealed class SbVolumeMotion
 			float num9 = rest[d].z + Q[d].z - rest[a].z - Q[a].z;
 			float num10 = reference.Sign * (num * (num5 * num9 - num6 * num8) + num2 * (num6 * num7 - num4 * num9) + num3 * (num4 * num8 - num5 * num7)) / (6f * reference.Volume);
 			MinJ = Math.Min(MinJ, num10);
-			MaxJ = Math.Max(MaxJ, num10);
 		}
 	}
 
@@ -704,9 +624,7 @@ internal sealed class SbVolumeMotion
 	{
 		Snapshot snapshot = new Snapshot();
 		snapshot.Drive = Drive.Save();
-		snapshot.Body = Body.Save();
 		snapshot.DriveMemory = DriveMemory.Save();
-		snapshot.BodyMemory = BodyMemory.Save();
 		snapshot.LayerData = ((DriveLayers != null) ? DriveLayers.Save() : null);
 		snapshot.ProfileData = ((ReboundProfile != null) ? ReboundProfile.Save() : null);
 		snapshot.ReboundGain = ReboundGain;
@@ -724,15 +642,14 @@ internal sealed class SbVolumeMotion
 		snapshot.Ready = Ready;
 		snapshot.ReferenceEnvelope = ReferenceEnvelope;
 		snapshot.AppliedAmount = AppliedAmount;
+		snapshot.QuietTime = quietTime;
 		return snapshot;
 	}
 
 	internal void Restore(Snapshot s)
 	{
 		Drive.Restore(s.Drive);
-		Body.Restore(s.Body);
 		DriveMemory.Restore(s.DriveMemory);
-		BodyMemory.Restore(s.BodyMemory);
 		if (MotionProfile != null && s.MotionProfileData != null)
 		{
 			MotionProfile.Restore(s.MotionProfileData);
@@ -759,14 +676,11 @@ internal sealed class SbVolumeMotion
 		Ready = s.Ready;
 		ReferenceEnvelope = s.ReferenceEnvelope;
 		AppliedAmount = s.AppliedAmount;
+		quietTime = s.QuietTime;
 	}
 
 	private void RefreshProfileMass()
 	{
-		Body.SetDensity(Drive.Density);
-		Array.Copy(Drive.InvMass, Body.InvMass, Drive.InvMass.Length);
-		Body.InertiaProfile = Drive.InertiaProfile;
 		DriveLayers.RefreshMassBasis(MotionProfile.InertiaNeutral);
-		BodyLayers.RefreshMassBasis(MotionProfile.InertiaNeutral);
 	}
 }

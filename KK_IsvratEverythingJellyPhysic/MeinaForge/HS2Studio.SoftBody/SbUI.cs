@@ -14,7 +14,6 @@ namespace HS2Studio.SoftBody;
 internal static partial class SbUI
 {
 
-	private static Texture2D _logo;
     private static bool _lastGloballyEnabled = true;
 
 	private static readonly List<SbBulk> _bulksSnapshot = new List<SbBulk>();
@@ -30,7 +29,6 @@ internal static partial class SbUI
 	internal static void Init()
 	{
 		CharacterApi.RegisterExtraBehaviour<SbChara>("hs2.hs2studio.softbody");
-		_logo = SbIcon.CreateLogo();
 	}
 
 	internal static void OnUpdate()
@@ -59,12 +57,10 @@ internal static partial class SbUI
 					sbChara.TeardownForOff();
 				}
 			}
-			SbMain.RestoreFixedDeltaTime();
 			SbMain.Log.LogInfo("[SoftBody] Switched to global OFF. Characters fully released:" + ownerScratch.Count + ", returned to vanilla");
 		}
 		else if (!_lastGloballyEnabled && globallyEnabled)
 		{
-			SbMain.ApplyFixedDeltaTimeOverride();
 			SbSkin.ResetWorkerHangFatal("global OFF->ON");
 			HashSet<SbChara> ownerScratch2 = _ownerScratch;
 			ownerScratch2.Clear();

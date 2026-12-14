@@ -19,21 +19,25 @@ internal static partial class SbUI
 	private static BellyThighPhysicsController _jc;
 
 	/// <summary>Every part the mesh engine has - breasts, butt, thighs,
-	/// calves, upper arms and forearms - has one plugin mode, no Mesh | Bones
-	/// choice. The mesh moves the flesh of the whole part (breasts and butt
+	/// calves, upper arms, forearms and the belly - has one plugin mode, no
+	/// Mesh | Bones choice. The belly's region takes two bone zones: Belly
+	/// (the navel bone) and Pelvis (the rings below it, the lower belly as it
+	/// reads on screen). The mesh moves the flesh of the whole part (breasts and butt
 	/// swing on their root as well; a limb's flesh moves most in its middle
 	/// and is held at the joints, and the joint zones swing the limb itself).
 	/// The bone engine alone moves such a part as one rigid piece. Both
 	/// engines on one part would move it twice. Bones stay only as the
 	/// fallback when the mesh engine is not running at all.</summary>
-	private static readonly int[] OneModeZones = new int[6]
+	private static readonly int[] OneModeZones = new int[8]
 	{
 		(int)JiggleGroup.Breast,
 		(int)JiggleGroup.Butt,
 		(int)JiggleGroup.Thigh,
 		(int)JiggleGroup.Calf,
 		(int)JiggleGroup.Biceps,
-		(int)JiggleGroup.Forearm
+		(int)JiggleGroup.Forearm,
+		(int)JiggleGroup.Belly,
+		(int)JiggleGroup.Pelvis
 	};
 
 	/// <summary>A part with a mesh that runs on the bone engine (a
@@ -41,7 +45,7 @@ internal static partial class SbUI
 	/// over to the one mode - the mesh - with its style (breast, butt, thigh);
 	/// the strength is shared already. Only a zone whose bones really run
 	/// (zone and character on); a zone that is off is not touched. Called
-	/// every frame from SbChara.Update - six array reads while there is
+	/// every frame from SbChara.Update - a few array reads while there is
 	/// nothing to do.</summary>
 	internal static void HandOneModeToMesh(SbChara chara, BellyThighPhysicsController jc)
 	{
@@ -74,7 +78,7 @@ internal static partial class SbUI
 		}
 	}
 
-	private static readonly string[] UAreaLabels = new string[6] { "Head", "Face", "Torso", "Arms", "Legs", "Other" };
+	private static readonly string[] UAreaLabels = new string[5] { "Head", "Torso", "Arms", "Legs", "Other" };
 
 	private static bool JellyReady => _jc != null && BellyThighPhysicsPlugin.Instance != null && BellyThighPhysicsPlugin.Groups != null;
 
@@ -88,6 +92,8 @@ internal static partial class SbUI
 			8 => 3,
 			3 => 4,
 			13 => 5,
+			0 => SbRegions.BellyRegion,
+			26 => SbRegions.BellyRegion,
 			_ => -1,
 		};
 	}
@@ -117,7 +123,7 @@ internal static partial class SbUI
 		case JiggleGroup.Elbow:
 			return "Elbows";
 		case JiggleGroup.Knee:
-			return "Knees & ankles";
+			return "Knees";
 		case JiggleGroup.Breast:
 			return "Breasts";
 		case JiggleGroup.Ears:
@@ -176,7 +182,7 @@ internal static partial class SbUI
 	{
 		if (MeshOn(chara, zone))
 		{
-			if (!chara.CharacterEnabled || !SbMain.GloballyEnabled)
+			if (!chara.PhysicsOn || !SbMain.GloballyEnabled)
 			{
 				return MfTheme.StateIndicator.Paused;
 			}
@@ -229,7 +235,7 @@ internal static partial class SbUI
 		}
 	}
 
-	private static readonly Dictionary<string, object>[] _meshLevelCache = new Dictionary<string, object>[18];
+	private static readonly Dictionary<string, object>[] _meshLevelCache = new Dictionary<string, object>[SbRegions.Count * 3];
 
 	/// <summary>A mesh zone at a level (see SbRegions.Level).</summary>
 	private static SbGroupSettings MeshProfile(int region, int level)
@@ -245,6 +251,25 @@ internal static partial class SbUI
 			_meshLevelCache[num] = SbPresetSettings.Capture(MeshProfile(region, level));
 		}
 		return _meshLevelCache[num];
+	}
+
+	/// <summary>A mesh zone's style preset as captured, once per region and
+	/// style (the zone page compares against it on every pass).</summary>
+	private static readonly Dictionary<string, object>[] _styleCapCache = new Dictionary<string, object>[SbRegions.Count * 4];
+
+	private static Dictionary<string, object> StyleCapture(int region, int style)
+	{
+		style = SbStyle.Clamp(style);
+		int num = region * 4 + style;
+		if (num < 0 || num >= _styleCapCache.Length)
+		{
+			return SbPresetSettings.Capture(SbRegions.StylePreset(region, style));
+		}
+		if (_styleCapCache[num] == null)
+		{
+			_styleCapCache[num] = SbPresetSettings.Capture(SbRegions.StylePreset(region, style));
+		}
+		return _styleCapCache[num];
 	}
 
 	private static float LevelTolerance(string key)
@@ -290,8 +315,8 @@ internal static partial class SbUI
 			int mask = 0;
 			for (int i = 0; i < 3; i++)
 			{
-				JellyTissue.PupilProfile(i, out var pulse, out var squash);
-				if (Mathf.Abs(c.GroupAmp[15] - pulse) < 0.002f && Mathf.Abs(c.GroupAxisX[15] - squash) < 0.002f)
+				JellyTissue.PupilProfile(i, out var squeeze, out var bulge);
+				if (Mathf.Abs(c.GroupAmp[15] - squeeze) < 0.002f && Mathf.Abs(c.GroupAxisX[15] - bulge) < 0.002f && Mathf.Abs(c.GroupStiff[15] - JellyTissue.PupilJellyStandard) < 0.002f && Mathf.RoundToInt(c.GroupAxisY[15]) == Mathf.RoundToInt(JellyTissue.PupilSqueezeByStandard))
 				{
 					mask |= 1 << i;
 				}
@@ -355,9 +380,11 @@ internal static partial class SbUI
 		}
 		if (zone == 15)
 		{
-			JellyTissue.PupilProfile(level, out var pulse, out var squash);
-			c.GroupAmp[15] = pulse;
-			c.GroupAxisX[15] = squash;
+			JellyTissue.PupilProfile(level, out var squeeze, out var bulge);
+			c.GroupAmp[15] = squeeze;
+			c.GroupAxisX[15] = bulge;
+			c.GroupStiff[15] = JellyTissue.PupilJellyStandard;
+			c.GroupAxisY[15] = JellyTissue.PupilSqueezeByStandard;
 		}
 		else
 		{
@@ -387,7 +414,7 @@ internal static partial class SbUI
 		}
 		if (MeshAvailable(chara))
 		{
-			for (int j = 0; j < 6; j++)
+			for (int j = 0; j < SbRegions.Count; j++)
 			{
 				int num3 = MeshLevelOf(chara.GetGroupSettings(j), j);
 				common &= (num3 < 0) ? 0 : (1 << num3);
@@ -427,7 +454,7 @@ internal static partial class SbUI
 		}
 		if (MeshAvailable(chara))
 		{
-			for (int j = 0; j < 6; j++)
+			for (int j = 0; j < SbRegions.Count; j++)
 			{
 				MeshApplyLevel(chara.GetGroupSettings(j), j, level);
 			}
@@ -457,7 +484,7 @@ internal static partial class SbUI
 			sb.Append(l < 0 ? '-' : (char)('0' + l));
 		}
 		sb.Append(" mesh ");
-		for (int j = 0; j < 6; j++)
+		for (int j = 0; j < SbRegions.Count; j++)
 		{
 			int l2 = (chara != null) ? MeshLevelOf(chara.GetGroupSettings(j), j) : -1;
 			sb.Append(l2 < 0 ? '-' : (char)('0' + l2));
@@ -549,11 +576,64 @@ internal static partial class SbUI
 		return EngineIsMesh(chara, zone);
 	}
 
-	/// <summary>Everyone in the scene gets this character's zone settings
-	/// (every slider and the physics style of every zone, in both
-	/// engines), strengths, zone switches, power switch and
-	/// breast contact. The breast shape (lift, outward, depth) stays each
-	/// character's own.</summary>
+	/// <summary>Copies one part's Soft contact switch.</summary>
+	private static void CopySoftContact(SbGroupSettings from, SbGroupSettings to)
+	{
+		if (from != null && to != null)
+		{
+			to.ContactOn = from.ContactOn;
+		}
+	}
+
+	/// <summary>Home > Back to default: this character gets what one newly
+	/// placed into the scene gets - every zone's sliders, mode, strength and
+	/// switch in both engines, and its soft contact - and keeps its power
+	/// switch. The scene-wide settings (the Contact sliders, Clothes,
+	/// Performance, Window) stay as they are.</summary>
+	internal static void QuickBackToDefault(SbChara chara, BellyThighPhysicsController jc)
+	{
+		if (jc != null)
+		{
+			jc.BackToDefault();
+		}
+		if (chara != null)
+		{
+			chara.BackToDefault();
+		}
+		_jc = jc;
+	}
+
+	/// <summary>The other characters the plugin is on for (the targets of
+	/// QuickApplyToEveryone).</summary>
+	internal static int QuickEveryoneCount(BellyThighPhysicsController jc)
+	{
+		int n = 0;
+		List<BellyThighPhysicsController> list = JiggleDriver.ActiveControllers;
+		for (int i = 0; i < list.Count; i++)
+		{
+			BellyThighPhysicsController c = list[i];
+			if (c != null && c != jc && EveryoneOn(c))
+			{
+				n++;
+			}
+		}
+		return n;
+	}
+
+	/// <summary>The plugin is on for this character (its power switch: the
+	/// mesh engine's when it has one, else the bone engine's).</summary>
+	private static bool EveryoneOn(BellyThighPhysicsController c)
+	{
+		SbChara sb = c.GetComponent<SbChara>();
+		return (sb != null) ? sb.CharacterEnabled : c.SimEnabled;
+	}
+
+	/// <summary>Every other character the plugin is on for gets this
+	/// character's zone settings (every slider and the physics style of
+	/// every zone, in both engines), strengths, zone switches and Soft
+	/// contact switches. Its power switch and breast shape (lift, outward,
+	/// depth) stay its own; a character the plugin is off for is left
+	/// alone.</summary>
 	internal static void QuickApplyToEveryone(SbChara chara, BellyThighPhysicsController jc)
 	{
 		if (jc == null)
@@ -570,7 +650,9 @@ internal static partial class SbUI
 		for (int j = 0; j < activeControllers.Count; j++)
 		{
 			BellyThighPhysicsController bellyThighPhysicsController = activeControllers[j];
-			if (bellyThighPhysicsController == null || bellyThighPhysicsController == jc)
+			// A character the plugin is off for is left as it is: nothing of
+			// its own is changed, nor is it switched on.
+			if (bellyThighPhysicsController == null || bellyThighPhysicsController == jc || !EveryoneOn(bellyThighPhysicsController))
 			{
 				continue;
 			}
@@ -578,14 +660,12 @@ internal static partial class SbUI
 			CopyZoneSettings(chara, jc, component, bellyThighPhysicsController);
 			bellyThighPhysicsController.MasterGain = jc.MasterGain;
 			Array.Copy(jc.ZoneGain, bellyThighPhysicsController.ZoneGain, jc.ZoneGain.Length);
-			bellyThighPhysicsController.SimEnabled = jc.SimEnabled;
 			if (component != null && chara != null)
 			{
-				component.CharacterEnabled = chara.CharacterEnabled;
-				if (component.Mune != null && chara.Mune != null)
-				{
-					component.Mune.ContactOn = chara.Mune.ContactOn;
-				}
+				CopySoftContact(chara.Mune, component.Mune);
+				CopySoftContact(chara.Siri, component.Siri);
+				CopySoftContact(chara.Thigh, component.Thigh);
+				CopySoftContact(chara.Belly, component.Belly);
 			}
 			for (int k = 0; k < array.Length; k++)
 			{
@@ -614,17 +694,22 @@ internal static partial class SbUI
 		int pupil = (int)JiggleGroup.Pupil;
 		to.GroupAmp[pupil] = from.GroupAmp[pupil];
 		to.GroupAxisX[pupil] = from.GroupAxisX[pupil];
+		to.GroupStiff[pupil] = from.GroupStiff[pupil];
+		to.GroupAxisY[pupil] = from.GroupAxisY[pupil];
 		if (fromChara == null || toChara == null)
 		{
 			return;
 		}
-		for (int region = 0; region < 6; region++)
+		for (int region = 0; region < SbRegions.Count; region++)
 		{
 			SbGroupSettings src = fromChara.GetGroupSettings(region);
 			SbGroupSettings dst = toChara.GetGroupSettings(region);
 			if (src != null && dst != null)
 			{
 				SbPresetSettings.Apply(SbPresetSettings.Capture(src), dst);
+				// The breast's Touch (no part of a preset).
+				dst.ContactYield = src.ContactYield;
+				dst.ContactPar.CopyFrom(src.ContactPar);
 			}
 		}
 	}
@@ -795,7 +880,7 @@ internal static partial class SbUI
 		if (region >= 0 && chara != null && EngineIsMesh(chara, zone))
 		{
 			SbGroupSettings g = chara.GetGroupSettings(region);
-			return g != null && SbPresetSettings.DifferenceCount(SbPresetSettings.Capture(SbRegions.StylePreset(region, style)), SbPresetSettings.Capture(g), LevelTolerance) == 0;
+			return g != null && SbPresetSettings.DifferenceCount(StyleCapture(region, style), SbPresetSettings.Capture(g), LevelTolerance) == 0;
 		}
 		if (jc == null)
 		{
@@ -828,11 +913,11 @@ internal static partial class SbUI
 		return JellyTissue.StandardLevel(zone);
 	}
 
-	/// <summary>A mesh part from an older save at Some or Many (the level's
-	/// settings without SbRegions.LevelAmountFactor in its amount) gets the
-	/// full level, so saved scenes show the stronger levels at once. A part
-	/// tuned by hand stays as it was.</summary>
-	internal static bool UpgradeMeshLevel103(SbGroupSettings g, int region)
+	/// <summary>A mesh part saved at Some or Many with the level's settings
+	/// but without SbRegions.LevelAmountFactor in its amount gets the full
+	/// level, so such a scene shows the level as it is. A part tuned by hand
+	/// stays as it is.</summary>
+	internal static bool UpgradeMeshLevel(SbGroupSettings g, int region)
 	{
 		if (g == null || region < 0)
 		{
@@ -842,7 +927,7 @@ internal static partial class SbUI
 		for (int level = 1; level <= 2; level++)
 		{
 			float k = SbRegions.LevelAmountFactor(region, level);
-			// An older breast also had its own amounts (strength^0.8).
+			// A breast may also carry its amounts at strength^0.8.
 			float[] before = (region == 0) ? new float[2] { k, k / (float)Math.Pow(SbRegions.LevelStrengthOf(level), 0.8) } : new float[1] { k };
 			for (int b = 0; b < before.Length; b++)
 			{

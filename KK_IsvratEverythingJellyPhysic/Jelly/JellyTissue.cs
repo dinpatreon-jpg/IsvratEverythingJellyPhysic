@@ -12,11 +12,9 @@ namespace KK_BellyThighPhysics
     /// SoftBody's parameter model for the Jelly bone zones.
     ///
     /// Every Jelly zone of a character carries an <see cref="SbGroupSettings"/> -
-    /// the very settings object SoftBody uses - so the zone page in the window
-    /// is SoftBody's own page machinery, and presets / curves work the same way.
-    /// Only the parameters that have a real meaning for a bone are used; the
-    /// window shows exactly those (see SbUI.BuildJellyPage). Nothing is a dead
-    /// control.
+    /// the very settings object SoftBody uses. Only the parameters that have a
+    /// real meaning for a bone are used; the window's bone pages show exactly
+    /// those (IejQuick.BoneKnobs). Nothing is a dead control.
     ///
     /// The motion of one bone, in character axes, relative to its animated pose:
     ///
@@ -99,9 +97,9 @@ namespace KK_BellyThighPhysics
         /// The most a zone's flesh may be displaced (metres at character scale
         /// 1), whatever the global "Max offset" says. Real soft tissue: a belly
         /// or butt moves 1.5-2 cm, a thigh or biceps about 1 cm, a lip or nose
-        /// a few millimetres. The old ceilings (5-10 cm, and 19 cm global in
-        /// some configs) let the deform bones drag whole body parts off the
-        /// skeleton - the pelvis slid sideways and the legs leaned.
+        /// a few millimetres. Ceilings of 5-10 cm would let the deform bones
+        /// drag whole body parts off the skeleton - the pelvis slides sideways
+        /// and the legs lean.
         /// </summary>
         private static readonly float[] CapTable =
         {
@@ -149,13 +147,13 @@ namespace KK_BellyThighPhysics
                 case JiggleGroup.Hair: case JiggleGroup.Clothes: case JiggleGroup.Pupil:
                     return cap;
                 case JiggleGroup.Belly:
-                    // The base ceiling: +32 % is too strong.
+                    // The base ceiling.
                     return cap;
                 default:
-                    // Face: 30 % less - the cheeks sat on the ceiling
-                    // on a run, so the amount alone would not show it.
-                    // Face another -20 %; its drawn share is OffsetDrawGain.
-                    return IsFace(g) ? cap * 1.2f * 0.7f * 0.8f : cap * 1.2f;
+                    // x1.2 of the base; the face 1.2 x 0.7 x 0.8 x 1.15, in step
+                    // with its amount, so its cheeks do not sit on the ceiling
+                    // on a run (its drawn share is OffsetDrawGain).
+                    return IsFace(g) ? cap * 1.2f * 0.7f * 0.8f * 1.15f : cap * 1.2f;
             }
         }
 
@@ -186,8 +184,9 @@ namespace KK_BellyThighPhysics
         }
 
         /// <summary>
-        /// Some moves 20 % more and Many 50 % more than their base settings;
-        /// Little stays as it is. The face and the pupils keep their strength.
+        /// Little moves 20 % more and Some and Many 50 % more than their base
+        /// settings (L: Little takes the second column, Some and Many the
+        /// third). The face and the pupils keep their strength.
         /// It is part of the level's amount, and StandardAmount is measured
         /// without it, so the zone's ceiling (ZoneDyn.CapMul) grows by the same
         /// factor - a zone on its ceiling shows the extra motion too.
@@ -195,7 +194,7 @@ namespace KK_BellyThighPhysics
         internal static float LevelStrength(int g, int level)
         {
             if (IsFace(g) || (JiggleGroup)g == JiggleGroup.Pupil) return 1f;
-            return L(Mathf.Clamp(level, 0, 2), 1f, 1.2f, 1.5f);
+            return L(Mathf.Clamp(level, 0, 2), 1.2f, 1.5f);
         }
 
         /// <summary>Every zone starts at, and resets to, its standard: Many.
@@ -216,11 +215,11 @@ namespace KK_BellyThighPhysics
             return true;
         }
 
-        /// <summary>A zone from an older save at Some or Many (the same
-        /// settings without LevelStrength in the amount) gets the level's full
-        /// amount, so saved scenes show the stronger levels at once. A zone
-        /// tuned by hand stays as it was. True when it changed.</summary>
-        internal static bool UpgradeLevel103(int g, SbGroupSettings s)
+        /// <summary>A zone saved at Some or Many with the level's settings but
+        /// without LevelStrength in the amount gets the level's full amount, so
+        /// such a scene shows the level as it is. A zone tuned by hand stays as
+        /// it is. True when it changed.</summary>
+        internal static bool UpgradeLevel(int g, SbGroupSettings s)
         {
             if (s == null) return false;
             var cur = Write(s);
@@ -250,7 +249,9 @@ namespace KK_BellyThighPhysics
             return false;
         }
 
-        /// <summary>Multiplier on the finished swing of a joint: hips +30 %,
+        /// <summary>Multiplier on the finished swing of a joint: hips 0.7 (a
+        /// leg stands or kneels on its root; swung wider, the whole leg reads
+        /// as swinging from the hip, the knee and the foot thrown about),
         /// shoulders 0.65 (it carries the whole arm), fingers x2 (short,
         /// quick bones lag little, and at x1 their sway does not show).
         /// Changing the amount and cap instead would not scale evenly: the
@@ -259,7 +260,7 @@ namespace KK_BellyThighPhysics
         {
             switch ((JiggleGroup)g)
             {
-                case JiggleGroup.Hips: return 1.3f;
+                case JiggleGroup.Hips: return 0.7f;
                 case JiggleGroup.Shoulder: return 0.65f;
                 case JiggleGroup.Fingers: return 2f;
                 default: return 1f;
@@ -377,17 +378,30 @@ namespace KK_BellyThighPhysics
             return true;
         }
 
+        /// <summary>What a zone's strength of 100 % stands for, on top of
+        /// its settings: the face three times its drawn share, the eyes
+        /// twice. It scales the motion and its ceiling together, as the
+        /// strength slider does - at the share alone a cheek's ceiling is
+        /// under a millimetre (a brow's half of one), and the face reads as
+        /// still next to a body whose flesh moves a centimetre.</summary>
+        internal static float StandardStrength(int g)
+        {
+            if ((JiggleGroup)g == JiggleGroup.Eyes) return 2f;
+            return IsFace(g) ? 3f : 1f;
+        }
+
         /// <summary>Share of a flesh zone's finished offset that is drawn
         /// - exact, unlike scaling its amount and ceiling, which
         /// compound.</summary>
         internal static float OffsetDrawGain(int g)
         {
-            // The face: a quarter; the lips (mouth corners and lip edges)
-            // half - at a quarter they did not show.
-            if ((JiggleGroup)g == JiggleGroup.Lips) return 0.5f;
-            if (IsFace(g)) return 0.25f;
-            // Belly (the navel bone): 0.7.
-            if ((JiggleGroup)g == JiggleGroup.Belly) return 0.7f;
+            // The face: 0.275 (a quarter and a tenth of it again, set by
+            // eye); the lips (mouth corners and lip edges) twice that - at
+            // the face's share they would not show.
+            if ((JiggleGroup)g == JiggleGroup.Lips) return 0.55f;
+            if (IsFace(g)) return 0.275f;
+            // Belly (the navel bone): drawn in full.
+            if ((JiggleGroup)g == JiggleGroup.Belly) return 1f;
             // Neck: 60 % less.
             if ((JiggleGroup)g == JiggleGroup.Neck) return 0.4f;
             // Breast: 0.288 of its spring.
@@ -395,9 +409,10 @@ namespace KK_BellyThighPhysics
             // Thigh: 1.56, so the motion keeps its punch.
             if ((JiggleGroup)g == JiggleGroup.Thigh) return 1.56f;
             // Pelvis (the lower belly as it reads on screen): 0.6 - at a third,
-            // with its short ring, it hardly moved at all. Back: a third.
+            // with its short ring, it hardly moves at all. Back: 0.433 (a
+            // third reads too still next to the belly and the pelvis).
             if ((JiggleGroup)g == JiggleGroup.Pelvis) return 0.6f;
-            if ((JiggleGroup)g == JiggleGroup.Back) return 1f / 3f;
+            if ((JiggleGroup)g == JiggleGroup.Back) return 1.3f / 3f;
             // Shoulder flesh (cf_s_shoulder02): half, like its joint swing.
             if ((JiggleGroup)g == JiggleGroup.Shoulder) return 0.5f;
             return 1f;
@@ -411,14 +426,14 @@ namespace KK_BellyThighPhysics
         }
 
         /// <summary>Extra share of the drawn forward/back motion: the
-        /// belly's forward/back the most overdone - 40 % less on top; the
-        /// thigh's forward/back (where the face looks in the T-pose) 35 %
-        /// less, as on the mesh.</summary>
+        /// belly's forward/back 20 % less on top; the thigh's forward/back
+        /// (where the face looks in the T-pose) 35 % less, as on the
+        /// mesh.</summary>
         internal static float ForwardDrawGain(int g)
         {
             switch ((JiggleGroup)g)
             {
-                case JiggleGroup.Belly: return 0.6f;
+                case JiggleGroup.Belly: return 0.8f;
                 case JiggleGroup.Thigh: return 0.65f;
                 default: return 1f;
             }
@@ -554,26 +569,20 @@ namespace KK_BellyThighPhysics
         }
 
         /// <summary>
-        /// Old EverythingJelly zone values -> the same motion in this model.
-        /// Elasticity sets the frequency (Speed first, the rest of the way through
-        /// Softness), Dampening sets the decay (Bounce), Weight x (1 - Stiffness)
-        /// becomes Motion amount. Exact inside the slider ranges.
+        /// Old EverythingJelly zone values (spring constants) -> this model.
+        /// Converted one to one they gave the zone full drag on a massless
+        /// spring at the slowest speed: the flesh is dragged by the body's
+        /// speed, sits displaced at its ceiling and its wobble is scaled away
+        /// under it - a belly that stands still (seen on a card saved by the
+        /// older plugin). The zone gets its standard; the old amount is kept
+        /// as a share of the old default amount.
         /// </summary>
-        internal static SbGroupSettings FromLegacy(int g, float weight, float elasticity, float dampening, float rigid)
+        internal static SbGroupSettings FromLegacy(int g, float weight, float rigid)
         {
-            var s = Neutral();
-            s.MotionAmount = Mathf.Clamp(weight * (1f - Mathf.Clamp01(rigid)), 0f, 6f);
-
-            float f = Mathf.Sqrt(Mathf.Lerp(10f, 600f, Mathf.Clamp01(elasticity))) / (2f * Mathf.PI);
-            float ratio = f / Mathf.Max(0.01f, BaseHz(g));
-            float q = Mathf.Clamp(2f * Mathf.Log(ratio, 2f), -1f, 1f);
-            float rest = ratio / Mathf.Pow(2f, 0.5f * q);
-            s.QuicknessOffset = q;
-            s.JointPhysicsSoftness = Mathf.Clamp(50f - 100f * Mathf.Log(rest) / 0.85f, 0f, 100f);
-
-            float sigma = Mathf.Lerp(1f, 30f, Mathf.Clamp01(dampening)) * 0.5f;
-            float b = 0.5f - Mathf.Log(sigma / Mathf.Max(0.01f, BaseSigma(g))) / Mathf.Log(32f);
-            s.Bounce = Mathf.Clamp01(b);
+            var s = Clone(BellyThighPhysicsPlugin.ZoneDefault(g));
+            float def = (float)BellyThighPhysicsPlugin.Groups[g].Weight.DefaultValue;
+            float share = def > 1e-4f ? weight * (1f - Mathf.Clamp01(rigid)) / def : 1f;
+            s.MotionAmount = Mathf.Clamp(s.MotionAmount * Mathf.Clamp(share, 0f, 3f), 0f, 6f);
             return s;
         }
 
@@ -602,12 +611,11 @@ namespace KK_BellyThighPhysics
             }
         }
 
-        /// <summary>Picks a level's value: Little takes the second column,
-        /// Some and Many the third (Many adds ManyMore on top, same timing).
-        /// The first column is not used.</summary>
-        private static float L(int level, float little, float some, float many)
+        /// <summary>Picks a level's value: Little takes the first, Some and Many
+        /// the second (Many adds ManyMore on top, same timing).</summary>
+        private static float L(int level, float little, float more)
         {
-            return level <= 0 ? some : many;
+            return level <= 0 ? little : more;
         }
 
         /// <summary>Many = Some with this much more motion and ceiling. Joints
@@ -636,7 +644,7 @@ namespace KK_BellyThighPhysics
         /// Face zones get less pose shift, limb joints none (a joint that sags
         /// reads as a broken limb) and a shorter aftershock.
         /// </summary>
-internal static SbGroupSettings Profile(int g, int level)
+        internal static SbGroupSettings Profile(int g, int level)
         {
             level = Mathf.Clamp(level, 0, 2);
             var gs = BellyThighPhysicsPlugin.Groups[g];
@@ -649,20 +657,19 @@ internal static SbGroupSettings Profile(int g, int level)
             // steps), not dragged by its speed; 2-4 Hz; light damping, so it
             // bounces a few times. Sliders sit at their neutral points for Some.
             float classAmount = joint ? 0.5f : 0.6f;
-            // +20 % on every level; the belly stays at the base amount.
-            // Face: 30 % and 20 % less here, then a quarter of what is left
-            // drawn (OffsetDrawGain). Breasts on bones: 30 %, 20 % and twice
-            // another 30 % less. (Hips get +30 %, shoulders 0.65, on the
-            // drawn swing: SwingDrawGain.)
+            // x1.2 on every level; the belly at the base amount; the face at
+            // 1.2 x 0.7 x 0.8 x 1.38 (of which OffsetDrawGain is drawn);
+            // breasts on bones at 1.2 x 0.7 x 0.8 x 0.7 x 0.7. (Hips get 0.7,
+            // shoulders 0.65 of the drawn swing: SwingDrawGain.)
             float boost = (JiggleGroup)g == JiggleGroup.Belly ? 1f
                 : (JiggleGroup)g == JiggleGroup.Breast ? 1.2f * 0.7f * 0.8f * 0.7f * 0.7f
-                : face ? 1.2f * 0.7f * 0.8f
+                : face ? 1.2f * 0.7f * 0.8f * 1.38f
                 : 1.2f;
-            s.MotionAmount = Mathf.Clamp((float)gs.Weight.DefaultValue * classAmount * boost * L(level, 1f, 1.45f, 1.9f)
+            s.MotionAmount = Mathf.Clamp((float)gs.Weight.DefaultValue * classAmount * boost * L(level, 1.45f, 1.9f)
                 * (level >= 2 ? ManyGain(g, joint) : 1f) * LevelStrength(g, level), 0f, 6f);
-            s.JointPhysicsSoftness = L(level, 50f, 64f, 72f);
+            s.JointPhysicsSoftness = L(level, 64f, 72f);
             s.QuicknessOffset = 0f;
-            s.MassOffset = L(level, 0f, 0.4f, 0.6f);
+            s.MassOffset = L(level, 0.4f, 0.6f);
             // Legs and breasts heavier (slower, more mass), the torso
             // flesh around them lighter on its feet. The belly stays as it is.
             switch ((JiggleGroup)g)
@@ -679,23 +686,23 @@ internal static SbGroupSettings Profile(int g, int level)
             }
             s.ResponseSharpness = 50f;
             s.InertiaTransfer = 1f;
-            s.TissueViscosity = joint ? L(level, 20f, 12f, 9f) : L(level, 6f, 3f, 2f);
-            s.Bounce = joint ? L(level, 0.45f, 0.55f, 0.6f) : L(level, 0.55f, 0.68f, 0.74f);
-            s.ReboundAmount = L(level, 1.15f, 1.3f, 1.4f);
-            s.LargeMotionDamping = joint ? L(level, 0.9f, 0.7f, 0.6f) : L(level, 0.4f, 0.25f, 0.18f);
-            float comp = L(level, 55f, 60f, 63f);
+            s.TissueViscosity = joint ? L(level, 12f, 9f) : L(level, 3f, 2f);
+            s.Bounce = joint ? L(level, 0.55f, 0.6f) : L(level, 0.68f, 0.74f);
+            s.ReboundAmount = L(level, 1.3f, 1.4f);
+            s.LargeMotionDamping = joint ? L(level, 0.7f, 0.6f) : L(level, 0.25f, 0.18f);
+            float comp = L(level, 60f, 63f);
             s.VerticalCompliance = joint ? 50f : comp;
             s.HorizontalCompliance = joint ? 40f : comp;
             // Forward/back stiffer than the rest: it is the direction the body
             // moves in most, and a belly thrown back and forth reads as jumps.
-            s.ForwardCompliance = joint ? 50f : L(level, 46f, 50f, 52f);
+            s.ForwardCompliance = joint ? 50f : L(level, 50f, 52f);
             if ((JiggleGroup)g == JiggleGroup.Thigh)
             {
                 // Thighs: less forward/back, more sideways.
                 s.ForwardCompliance -= 6f;
                 s.HorizontalCompliance += 6f;
             }
-            s.InternalMobility = L(level, 92f, 96f, 98f);
+            s.InternalMobility = L(level, 96f, 98f);
             // The breast moves as ONE piece. Each of its four deform bones
             // has its own spring; at 92-98 % internal mobility they would swing on
             // their own and bend the breast like spaghetti - the base ahead of the tip,
@@ -703,54 +710,57 @@ internal static SbGroupSettings Profile(int g, int level)
             // with its own share (0.15 / 0.35 / 0.7 / 1, the tip most), all in
             // phase, so a long (melon) breast bends as one body too.
             if ((JiggleGroup)g == JiggleGroup.Breast) s.InternalMobility = BreastMobility;
-            s.MaterialVariation = L(level, 35f, 45f, 50f);
-            s.LocalViscoelasticity = L(level, 8f, 5f, 4f);
-            s.RootFirmness = L(level, 0.3f, 0.2f, 0.15f);
+            s.MaterialVariation = L(level, 45f, 50f);
+            s.LocalViscoelasticity = L(level, 5f, 4f);
+            s.RootFirmness = L(level, 0.2f, 0.15f);
             s.ContourEnabled = true;
-            s.TipRounding = L(level, 20f, 15f, 12f);
+            s.TipRounding = L(level, 15f, 12f);
             s.TipRoundingWidth = 45f;
-            s.TissueSmooth = L(level, 45f, 35f, 30f);
-            s.TissueImpact = face || joint || strands ? 0f : L(level, 0.35f, 0.6f, 0.8f);
-            s.TissueBrace = L(level, 15f, 8f, 5f);
+            s.TissueSmooth = L(level, 35f, 30f);
+            s.TissueImpact = face || joint || strands ? 0f : L(level, 0.6f, 0.8f);
+            s.TissueBrace = L(level, 8f, 5f);
 
             float pose = joint ? 0f : face ? 0.5f : strands ? 0.6f : 1f;
-            s.PoseGravityUpright = L(level, 0.3f, 0.4f, 0.45f) * pose;
-            float shift = L(level, 0.65f, 0.85f, 0.95f) * pose;
+            s.PoseGravityUpright = L(level, 0.4f, 0.45f) * pose;
+            float shift = L(level, 0.85f, 0.95f) * pose;
             s.PoseGravityInverted = shift;
             s.PoseGravityForward = shift;
             s.PoseGravityBack = shift;
             s.PoseGravitySide = shift;
 
             s.MotionProfileEnabled = true;
-            s.MotionRoot = L(level, 0.85f, 0.8f, 0.78f);
+            s.MotionRoot = L(level, 0.8f, 0.78f);
             s.MotionQuarter = 0.95f;
-            s.MotionMiddle = L(level, 1.05f, 1.08f, 1.1f);
-            s.MotionOuter = L(level, 1.12f, 1.2f, 1.25f);
-            s.MotionTip = L(level, 1.18f, 1.3f, 1.38f);
+            s.MotionMiddle = L(level, 1.08f, 1.1f);
+            s.MotionOuter = L(level, 1.2f, 1.25f);
+            s.MotionTip = L(level, 1.3f, 1.38f);
             s.FollowingRoot = 1f;
-            s.FollowingQuarter = L(level, 1f, 1.02f, 1.03f);
-            s.FollowingMiddle = L(level, 1.04f, 1.06f, 1.08f);
-            s.FollowingOuter = L(level, 1.08f, 1.12f, 1.15f);
-            s.FollowingTip = L(level, 1.12f, 1.18f, 1.22f);
+            s.FollowingQuarter = L(level, 1.02f, 1.03f);
+            s.FollowingMiddle = L(level, 1.06f, 1.08f);
+            s.FollowingOuter = L(level, 1.12f, 1.15f);
+            s.FollowingTip = L(level, 1.18f, 1.22f);
             s.ReboundProfileEnabled = true;
             s.ReboundRoot = 0.9f;
             s.ReboundQuarter = 1f;
-            s.ReboundMiddle = L(level, 1.05f, 1.08f, 1.1f);
-            s.ReboundOuter = L(level, 1.08f, 1.15f, 1.2f);
-            s.ReboundTip = L(level, 1.1f, 1.2f, 1.26f);
+            s.ReboundMiddle = L(level, 1.08f, 1.1f);
+            s.ReboundOuter = L(level, 1.15f, 1.2f);
+            s.ReboundTip = L(level, 1.2f, 1.26f);
 
             // The torso flesh settles like the rest. Bounce sets the decay
             // directly (32^(0.5 - bounce)): at 0.74 the pelvis (what the user
             // sees as the belly), the back and the neck would ring about 3x
             // longer than at 0.42 and keep moving long after the body stopped.
-            // Same strength, a shorter ring.
+            // Same strength, a shorter ring. The eyes too: at the face's bounce
+            // they trembled long after the head stopped, and the pupils pulse
+            // with them.
             switch ((JiggleGroup)g)
             {
                 case JiggleGroup.Pelvis: case JiggleGroup.Back: case JiggleGroup.Neck:
-                case JiggleGroup.Belly: case JiggleGroup.Pussy:
-                    // Pelvis and back twice as short as at 0.54 (user): 0.36.
+                case JiggleGroup.Belly: case JiggleGroup.Pussy: case JiggleGroup.Eyes:
+                    // A short aftershock: pelvis and back 0.36, eyes 0.45, the others 0.42.
                     s.Bounce = Mathf.Min(s.Bounce,
-                        (JiggleGroup)g == JiggleGroup.Pelvis || (JiggleGroup)g == JiggleGroup.Back ? 0.36f : 0.42f);
+                        (JiggleGroup)g == JiggleGroup.Pelvis || (JiggleGroup)g == JiggleGroup.Back ? 0.36f
+                        : (JiggleGroup)g == JiggleGroup.Eyes ? 0.45f : 0.42f);
                     s.ReboundAmount = Mathf.Clamp(s.ReboundAmount * 0.7f, 0f, 2f);
                     s.LargeMotionDamping = Mathf.Clamp(s.LargeMotionDamping + 0.5f, 0f, 3f);
                     break;
@@ -758,13 +768,18 @@ internal static SbGroupSettings Profile(int g, int level)
             return s;
         }
 
-                /// <summary>Pupil size effects at a level (pulse, squash).</summary>
-        internal static void PupilProfile(int level, out float pulse, out float squash)
+        /// <summary>The pupil's Jelly and Squeeze by (0 lag, 1 speed) on every
+        /// level - part of its standard like squeeze and bulge.</summary>
+        internal const float PupilJellyStandard = 0.6f;
+        internal const float PupilSqueezeByStandard = 0f;
+
+        /// <summary>Pupil size effects at a level (squeeze, bulge).</summary>
+        internal static void PupilProfile(int level, out float squeeze, out float bulge)
         {
-            // Many gets x1.5 as for the other zones, so the pupil's Some and
-            // Many stay apart.
-            pulse = L(level, 0.2f, 0.45f, 0.6f) * (level >= 2 ? ManyMore : 1f);
-            squash = L(level, 0.1f, 0.25f, 0.32f) * (level >= 2 ? ManyMore : 1f);
+            // Squeeze along the eyes' way and bulge across it. Many gets x1.5
+            // as for the other zones, so the pupil's Some and Many stay apart.
+            squeeze = L(level, 1f, 1.3f) * (level >= 2 ? ManyMore : 1f);
+            bulge = L(level, 0.5f, 0.6f) * (level >= 2 ? ManyMore : 1f);
         }
 
         private static readonly Dictionary<string, object>[] _levelCache = new Dictionary<string, object>[Jiggle.GroupCount * 3];
@@ -900,6 +915,7 @@ internal static SbGroupSettings Profile(int g, int level)
             F("impact", 0f, 3f, s => s.TissueImpact, (s, v) => s.TissueImpact = v),
             F("brace", 0f, 100f, s => s.TissueBrace, (s, v) => s.TissueBrace = v),
             F("drag", 0f, 100f, s => s.TissueViscosity, (s, v) => s.TissueViscosity = v),
+            F("stop", 0f, 100f, s => s.HingeStop, (s, v) => s.HingeStop = v),
         };
 
         internal static Dictionary<string, object> Write(SbGroupSettings s)
@@ -974,6 +990,7 @@ internal static SbGroupSettings Profile(int g, int level)
             public float Amount;      // output gain
             public float Inertia;     // input scale
             public float KX, KY, KZ;  // per-axis stiffness factors, character axes
+            public float RootKX, RootKY, RootKZ;  // their square roots (the frequency factors)
             public float Rebound;     // 0..2, 1 = neutral
             public float LargeDamp;   // 0..3
             public float Coherence;   // 0 = bones independent, 1 = move as one
@@ -1090,6 +1107,9 @@ internal static SbGroupSettings Profile(int g, int level)
                 float k = 1f + 2f * z.Brace * z.BraceLevel;
                 z.KX *= k; z.KY *= k; z.KZ *= k;
             }
+            z.RootKX = Mathf.Sqrt(z.KX);
+            z.RootKY = Mathf.Sqrt(z.KY);
+            z.RootKZ = Mathf.Sqrt(z.KZ);
         }
 
         // ------------------------------------------------------------------
@@ -1163,6 +1183,26 @@ internal static SbGroupSettings Profile(int g, int level)
         // The solver step
         // ------------------------------------------------------------------
 
+        /// <summary>How long a pose the same as last frame's, right after it
+        /// moved, waits at most as no new sample (Step) before it counts as
+        /// stopped: a pose updated more than 20 times a second moves on within
+        /// it. It waits no longer than twice the pose's last gap, so a pose that
+        /// changed every frame and stops is taken as stopped a frame later.</summary>
+        internal const float SampleHold = 0.05f;
+
+        /// <summary>Debug mode: frames a moving bone's pose was not updated
+        /// (SampleHeldFrames) against frames it was (SampleMovedFrames), and
+        /// the samples the jerk cap cut (CapFrames, CapAskSum: how many times
+        /// the cap they asked for), for the line the driver logs
+        /// (JiggleDriver.LogPoseSamples).</summary>
+        internal static int SampleHeldFrames;
+
+        internal static int SampleMovedFrames;
+
+        internal static int CapFrames;
+
+        internal static float CapAskSum;
+
         /// <summary>
         /// Advances one bone's flesh point by dt. Reads and writes the same world
         /// state the rest of the engine uses (Particle / Velocity), so collisions,
@@ -1172,13 +1212,30 @@ internal static SbGroupSettings Profile(int g, int level)
         /// </summary>
         /// <param name="limit">Zone ceiling in world units (for the large-motion
         /// damping and the pose shift).</param>
-        /// <param name="softenBy">Extra spring softening (swing joints: strength
-        /// above 1 softens the spring instead of multiplying the angle).</param>
+        /// <param name="axisGain">The axis gains the offset is drawn with, per
+        /// character axis. The state stays in the zone's own units (every
+        /// zone is tuned in them); only the pose shift, a share of the DRAWN
+        /// ceiling, is divided by them here.</param>
         internal static void Step(BellyThighPhysicsController.JiggleBone jb, ref ZoneDyn z, Vector3 target,
-            Transform charRoot, float dt, float charScale, float constantPull, float limit, float softenBy,
+            Quaternion rot, Quaternion inv, float dt, float charScale, float constantPull, float limit,
+            Vector3 axisGain,
             Vector3 meanX, Vector3 meanU, bool haveMean, Vector3 hingeAxis, Vector3 slideAxis)
         {
             if (!z.Valid || dt <= 0f) return;
+            // A pose that is not a number (one such frame while a character
+            // loads is enough) must not enter the target filter: TargetVel is a
+            // running state, and once it holds NaN every later frame inherits
+            // it - the oscillator's own guard would put the spring on its
+            // target every frame and the bone would stand exactly still (a 0.0
+            // peak in the log). Such a frame is skipped; a state that already
+            // holds one starts over from rest.
+            if (!IsFinite(target)) { jb.BadPoseFrames++; return; }
+            if (jb.HasPrevTarget && (!IsFinite(jb.TargetVel) || !IsFinite(jb.Velocity)
+                || !IsFinite(jb.Particle) || !IsFinite(jb.PrevTarget)))
+            {
+                jb.HasPrevTarget = false;
+                jb.BadPoseFrames++;
+            }
             float t = jb.ChainT;
 
             // Target kinematics. First frame (or after a reset): no history, so
@@ -1189,40 +1246,88 @@ internal static SbGroupSettings Profile(int g, int level)
                 jb.PrevTarget = target;
                 jb.TargetVel = Vector3.zero;
                 jb.TargetVelRaw = Vector3.zero;
+                jb.SampleSpan = 0f;
+                jb.SinceChange = 0f;
+                jb.SampleGap = SampleHold;
+                jb.SampleMoved = false;
                 jb.Particle = target;
                 jb.Velocity = Vector3.zero;
+                jb.ContactHold = Vector3.zero;
                 return;
             }
 
-            Vector3 rawVel = (target - jb.PrevTarget) / dt;
-            float alpha = z.SmoothTau > 1e-4f ? dt / (z.SmoothTau + dt) : 1f;
-            Vector3 vel = Vector3.Lerp(jb.TargetVel, rawVel, alpha);
-            Vector3 dVel = vel - jb.TargetVel;
-            // Jerk cap: no body part speeds up faster than ~25 m/s2 (a hard
-            // landing). Dragging a character with the gizmo, a pose snap or a
-            // jumpy animation asks for far more; spread over a few frames it
-            // is still felt, but as motion, not as a blow.
-            float maxDv = 25f * charScale * dt;
-            if (dVel.sqrMagnitude > maxDv * maxDv)
+            // The pose is a sample of the body's motion. One the same as last
+            // frame's, right after it moved, is no new sample yet: a pose
+            // updated at a lower rate than the frame rate (every few frames)
+            // moves in steps. Its speed and the jerk cap below are taken over
+            // the time since the pose last changed, so such a pose acts as at
+            // its own rate whatever the frame rate - measured per frame, a pose
+            // moved 30 times a second reads as one blow and three stops at 141
+            // fps, and the cap cuts its motion to a fifth. Changed every frame,
+            // it is the frame's own step. Still for longer than SampleHold or
+            // twice its last gap, it has stopped.
+            jb.SampleSpan += dt;
+            jb.SinceChange += dt;
+            bool samePose = target.x == jb.PrevTarget.x && target.y == jb.PrevTarget.y && target.z == jb.PrevTarget.z;
+            bool noSample = samePose && jb.SampleMoved && jb.SinceChange < SampleHold
+                && jb.SinceChange < 2f * jb.SampleGap + 1e-5f;
+            float span = jb.SampleSpan;
+            Vector3 rawVel = jb.TargetVelRaw;
+            Vector3 vel = jb.TargetVel;
+            Vector3 dVel = Vector3.zero;
+            bool counting = MeinaForge.MfLog.On;
+            if (noSample)
             {
-                dVel = dVel.normalized * maxDv;
-                vel = jb.TargetVel + dVel;
+                if (counting) SampleHeldFrames++;
+            }
+            else
+            {
+                if (counting && jb.SampleMoved) SampleMovedFrames++;
+                jb.SampleSpan = 0f;
+                jb.SampleMoved = !samePose;
+                if (!samePose)
+                {
+                    jb.SampleGap = jb.SinceChange;
+                    jb.SinceChange = 0f;
+                }
+                rawVel = (target - jb.PrevTarget) / span;
+                // The target's speed follows the bones over SmoothTau of game
+                // time, alike at any frame rate.
+                float alpha = z.SmoothTau > 1e-4f ? 1f - Mathf.Exp(-span / z.SmoothTau) : 1f;
+                vel = Vector3.Lerp(jb.TargetVel, rawVel, alpha);
+                dVel = vel - jb.TargetVel;
+                // Jerk cap: no body part speeds up faster than ~25 m/s2 (a hard
+                // landing). Dragging a character with the gizmo, a pose snap or a
+                // jumpy animation asks for far more; spread over a few frames it
+                // is still felt, but as motion, not as a blow.
+                float maxDv = 25f * charScale * span;
+                if (dVel.sqrMagnitude > maxDv * maxDv)
+                {
+                    if (counting) { CapFrames++; CapAskSum += dVel.magnitude / Mathf.Max(1e-7f, maxDv); }
+                    dVel = dVel.normalized * maxDv;
+                    vel = jb.TargetVel + dVel;
+                }
             }
 
-            // Relative state at the end of last frame, in character axes.
-            Quaternion rot = charRoot != null ? charRoot.rotation : Quaternion.identity;
-            Quaternion inv = Quaternion.Inverse(rot);
+            // Relative state at the end of last frame, in character axes (rot:
+            // the character's rotation this frame, inv its inverse).
             Vector3 x = inv * (jb.Particle - jb.PrevTarget);
             Vector3 u = inv * (jb.Velocity - jb.TargetVel);
 
-            // Inertia: the target changed velocity, the flesh did not.
-            u -= inv * (dVel * z.Inertia);
+            // Inertia: the target changed velocity, the flesh did not. The
+            // change came about over the frame (the pose is read once a frame,
+            // its speed goes evenly from one read to the next), so in the
+            // target's frame it is a force -dVel / dt on the flesh for that
+            // frame (kick, into the spring's load below). Taken as one jolt at
+            // the frame's start, the swing would differ with the frame rate:
+            // up to 16 % between 30 and 141 fps on a timeline's linear keys.
+            Vector3 kick = inv * (dVel * (z.Inertia / dt));
 
             // Landing impact: an upward deceleration spike (feet hitting the
             // ground) the animation itself does not carry. Adds a downward kick.
             if (z.Impact > 0f)
             {
-                float upKick = dVel.y - 8f * charScale * dt;
+                float upKick = dVel.y - 8f * charScale * span;
                 if (upKick > 0f)
                     u += inv * (Vector3.down * (upKick * z.Impact * 0.6f));
             }
@@ -1231,7 +1336,7 @@ internal static SbGroupSettings Profile(int g, int level)
             // relative to the rest of its zone (same side).
             // Only ever takes energy out: the pull towards the side's mean motion
             // is applied when it slows this bone down. The mean is last frame's,
-            // and a lagged two-way coupling that could also push was what kept
+            // and a lagged two-way coupling that could also push would keep
             // joints moving in a still pose.
             if (z.LocalVisc > 0f && haveMean)
             {
@@ -1258,27 +1363,47 @@ internal static SbGroupSettings Profile(int g, int level)
             {
                 x -= hinge * Vector3.Dot(x, hinge);
                 u -= hinge * Vector3.Dot(u, hinge);
+                kick -= hinge * Vector3.Dot(kick, hinge);
             }
             if (slide != Vector3.zero)
             {
                 x -= slide * Vector3.Dot(x, slide);
                 u -= slide * Vector3.Dot(u, slide);
+                kick -= slide * Vector3.Dot(kick, slide);
             }
 
-            float omega = BoneOmega(ref z, t) / Mathf.Sqrt(Mathf.Max(1f, softenBy));
+            float omega = BoneOmega(ref z, t);
             float rebound = BoneRebound(ref z, t);
             // x is only rotated into character axes, not scaled: it is in world
             // units, like the zone ceiling (which already includes charScale).
             float limitLocal = Mathf.Max(1e-5f, limit);
             Vector3 drive = inv * (vel * (-2f * z.Sigma * z.Inertia * z.Drag));
             Vector3 pull = inv * (Vector3.down * constantPull * charScale);
+            // The pose shift is a share of the drawn ceiling: through axis
+            // gains of 10 it would otherwise sit at ten times the ceiling,
+            // and a lying or bent pose would park the flesh there.
+            Vector3 shift = new Vector3(
+                z.PoseShift.x / Mathf.Max(1f, axisGain.x),
+                z.PoseShift.y / Mathf.Max(1f, axisGain.y),
+                z.PoseShift.z / Mathf.Max(1f, axisGain.z)) * limitLocal;
 
-            float xx = x.x, ux = u.x, xy = x.y, uy = u.y, xz = x.z, uz = u.z;
-            Axis(ref xx, ref ux, omega * Mathf.Sqrt(z.KX), z, rebound, limitLocal, drive.x + pull.x, z.PoseShift.x * limitLocal, dt);
-            Axis(ref xy, ref uy, omega * Mathf.Sqrt(z.KY), z, rebound, limitLocal, drive.y + pull.y, z.PoseShift.y * limitLocal, dt);
-            Axis(ref xz, ref uz, omega * Mathf.Sqrt(z.KZ), z, rebound, limitLocal, drive.z + pull.z, z.PoseShift.z * limitLocal, dt);
+            // Flesh a body holds off its rest pose (ContactHold) rests on
+            // that hold: the spring works around it. Worked around the rest
+            // pose, it would pull held flesh in every frame - by an amount
+            // that grows with the frame time - for the contact to put it
+            // back out: flesh against a still hand would never stand still,
+            // and everything read off it between the two (the zone's mean)
+            // would jump with every long frame. The hold has no part along
+            // an axis the flesh is locked on.
+            Vector3 hold = inv * jb.ContactHold;
+            if (hinge != Vector3.zero) hold -= hinge * Vector3.Dot(hold, hinge);
+            if (slide != Vector3.zero) hold -= slide * Vector3.Dot(hold, slide);
+            float xx = x.x - hold.x, ux = u.x, xy = x.y - hold.y, uy = u.y, xz = x.z - hold.z, uz = u.z;
+            Axis(ref xx, ref ux, omega * z.RootKX, ref z, rebound, limitLocal, drive.x + pull.x - kick.x, shift.x, dt);
+            Axis(ref xy, ref uy, omega * z.RootKY, ref z, rebound, limitLocal, drive.y + pull.y - kick.y, shift.y, dt);
+            Axis(ref xz, ref uz, omega * z.RootKZ, ref z, rebound, limitLocal, drive.z + pull.z - kick.z, shift.z, dt);
 
-            x = new Vector3(xx, xy, xz);
+            x = new Vector3(xx, xy, xz) + hold;
             u = new Vector3(ux, uy, uz);
             if (hinge != Vector3.zero)
             {
@@ -1291,10 +1416,14 @@ internal static SbGroupSettings Profile(int g, int level)
                 u -= slide * Vector3.Dot(u, slide);
             }
 
-            // Brace: how hard the body is moving right now (feeds next frame).
-            float accel = dVel.magnitude / Mathf.Max(1e-4f, dt * charScale);
-            float level = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(3f, 15f, accel));
-            jb.BraceLevel = level;
+            // Brace: how hard the body is moving right now (feeds next frame);
+            // a frame with no new pose keeps the last sample's.
+            if (!noSample)
+            {
+                float accel = dVel.magnitude / Mathf.Max(1e-4f, span * charScale);
+                float level = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(3f, 15f, accel));
+                jb.BraceLevel = level;
+            }
 
             jb.PrevTarget = target;
             jb.TargetVel = vel;
@@ -1305,25 +1434,249 @@ internal static SbGroupSettings Profile(int g, int level)
             jb.LocalU = u;
         }
 
-        private static void Axis(ref float x, ref float u, float omega, ZoneDyn z, float rebound,
+        /// <summary>The bone's state in character axes (LocalX, LocalU) read
+        /// off its flesh point again, after the contact moved it: the zone's
+        /// mean is taken from the flesh as the frame leaves it.</summary>
+        internal static void Refresh(BellyThighPhysicsController.JiggleBone jb, Quaternion inv)
+        {
+            if (!jb.HasPrevTarget) return;
+            Vector3 x = inv * (jb.Particle - jb.PrevTarget);
+            Vector3 u = inv * (jb.Velocity - jb.TargetVel);
+            if (!IsFinite(x) || !IsFinite(u)) return;
+            jb.LocalX = x;
+            jb.LocalU = u;
+        }
+
+        // ------------------------------------------------------------------
+        // Reach: a zone's swing under its ceiling
+        // ------------------------------------------------------------------
+        //
+        // With the axis gains a strong motion asks for several times the
+        // zone's ceiling. Cut at the ceiling, the swing turns into a square
+        // wave: the flesh parks at one side and flips to the other in a
+        // frame or two. Made stiffer near the ceiling instead, the spring
+        // turns around inside one frame at Studio frame rates and buzzes.
+        // So each bone's whole swing is scaled down, as one vector, by
+        // its own envelope: it keeps its shape (a sine stays a sine) and
+        // its direction (the biggest axis stays the biggest), and
+        // only the first beat of a stronger motion, before the envelope has
+        // caught up, is rounded off by the soft ceiling.
+        //
+        // The envelope is the swing's mean square over half a second, not its
+        // peak: a pose snap or a loop restart is one big frame, and a held
+        // peak of it would shrink the bone's whole motion to a few percent
+        // for a second after. One frame enters it at most at three times the
+        // current envelope. It is measured before the zone's strength, which
+        // scales the swing and the ceiling together after it - so the
+        // strength slider changes the size of the motion at any setting.
+        //
+        // The swing is split in two before that. The spring's state lags the
+        // body by centimetres on any slow move, and through the axis gains
+        // that lag is the bulk of the drawn offset. Compressed as a whole, the
+        // bone showed that slow lag and hardly any wobble: the pelvis drifted
+        // to and fro, the belly stood still. So the slow part (a running mean
+        // over ReachMeanTau) and the wobble around it - the flesh's own
+        // motion - each get a share of the room: by their sizes, the slow
+        // part half of it at most. While the slow part is the smaller of the
+        // two, both are scaled alike and the drawn offset is a scaled copy
+        // of the state; a slow part that outgrows the wobble stops at half
+        // the room and the wobble keeps the other half.
+        //
+        // The slow part's size is taken in two: what it holds still (its own
+        // running mean) and its swing around that (a mean square, as the
+        // wobble's). Its swing is scaled down to its share, like the wobble;
+        // what it holds still is not scaled, only rounded off within half
+        // the room. Rounded off as a whole, a steady stroke many times the
+        // room turns the slow part into a square wave (a fifth of the stroke
+        // is in the running mean, tens of times half the room): the flesh
+        // stands at one side and crosses to the other inside a frame, the
+        // whole room at once, twice a stroke.
+        //
+        // One vector, not three axes. Per axis, each axis could reach the
+        // room on its own: three at once added up to 1.7x the room, and the
+        // slow part on top. The sum rode the ceiling for most of a running
+        // cycle (the belly's drawn offset sat at 33-39 mm under a 37 mm
+        // ceiling) while its direction swung round it - the belly and the
+        // pelvis read as a teleport between two extremes - and an axis the
+        // body hardly moved along (sideways, x1.4 through its gain) came out
+        // as the biggest one. As one vector the drawn offset stays a scaled
+        // copy of the state: its peak at the room, its proportions the
+        // body's.
+
+        /// <summary>Share of the ceiling a bone's steady swing reaches; above
+        /// it the soft ceiling rounds the drawn offset off.</summary>
+        internal const float ReachShare = 0.85f;
+        private const float ReachTau = 0.5f;
+        private const float ReachSpike = 3f;
+        private const float ReachMeanTau = 0.4f;
+        /// <summary>Share of the room the slow part of the swing may take.</summary>
+        private const float ReachMeanRoom = 0.5f;
+
+        internal static bool IsFinite(Vector3 v)
+        {
+            return !(float.IsNaN(v.x) || float.IsInfinity(v.x) || float.IsNaN(v.y) || float.IsInfinity(v.y)
+                     || float.IsNaN(v.z) || float.IsInfinity(v.z));
+        }
+
+        /// <summary>One frame of a bone's reach: lo (character axes) scaled so
+        /// its wobble - lo x scale around its running mean, as one vector -
+        /// and its slow part each stay within their share of the room; ms.x
+        /// is the wobble's mean square, ms.y the mean square of the slow
+        /// part's swing around what it holds still (held), mean the slow
+        /// part. least = the wobble's gain.</summary>
+        internal static Vector3 Reach(ref Vector3 ms, ref Vector3 mean, ref Vector3 held, Vector3 lo, float scale, float room, float dt, out float least)
+        {
+            least = 1f;
+            // The envelope is a running state too: one bad frame would stay in it.
+            if (!IsFinite(ms) || !IsFinite(mean) || !IsFinite(held))
+            {
+                ms = Vector3.zero; mean = Vector3.zero; held = Vector3.zero;
+            }
+            if (!IsFinite(lo)) return Vector3.zero;
+            if (scale <= 1e-6f || room <= 0f) return lo;
+            float alpha = dt > 0f ? 1f - Mathf.Exp(-dt / ReachTau) : 0f;
+            float alphaMean = dt > 0f ? 1f - Mathf.Exp(-dt / ReachMeanTau) : 0f;
+            Vector3 d = lo * scale;
+            Vector3 mn = mean + (d - mean) * alphaMean;
+            if (!IsFinite(mn)) mn = Vector3.zero;
+            mean = mn;
+            Vector3 ac = d - mn;
+            float m = ms.x;
+            float v = ms.y;
+            // Peak of a sine with this mean square: the wobble, and the slow
+            // part's own swing.
+            float env = Mathf.Sqrt(2f * m);
+            float envSwing = Mathf.Sqrt(2f * v);
+            // The slow part's size: what it holds still and its swing.
+            float envSlow = held.magnitude + envSwing;
+            float both = envSlow + env;
+            float meanRoom = ReachMeanRoom * room;
+            // Its share of the room, by its size - half of it at most.
+            float slowRoom = both > 1e-12f ? room * Mathf.Min(ReachMeanRoom, envSlow / both) : 0f;
+            float slowGain = envSwing > slowRoom ? slowRoom / envSwing : 1f;
+            // Rounded off softly within half the room (what it holds still,
+            // and the first beat of a swing its envelope has yet to catch).
+            Vector3 scaled = mn * slowGain;
+            float scaledMag = scaled.magnitude;
+            Vector3 slow = scaledMag > 1e-9f
+                ? scaled * (meanRoom * (float)Math.Tanh(scaledMag / meanRoom) / scaledMag)
+                : Vector3.zero;
+            // The wobble gets the rest of the room - at least half of it.
+            float wobbleRoom = room - Mathf.Max(slowRoom, slow.magnitude);
+            float gain = env > wobbleRoom ? wobbleRoom / env : 1f;
+            float spike = Mathf.Max(ReachSpike * env, wobbleRoom);
+            m += (Mathf.Min(ac.sqrMagnitude, spike * spike) - m) * alpha;
+            if (float.IsNaN(m) || float.IsInfinity(m)) m = 0f;
+            ms.x = m;
+            Vector3 swing = mn - held;
+            float spikeSlow = Mathf.Max(ReachSpike * envSwing, meanRoom);
+            v += (Mathf.Min(swing.sqrMagnitude, spikeSlow * spikeSlow) - v) * alpha;
+            if (float.IsNaN(v) || float.IsInfinity(v)) v = 0f;
+            ms.y = v;
+            held += swing * alpha;
+            least = gain;
+            return (slow + ac * gain) / scale;
+        }
+
+        /// <summary>A direction slider's share of the drawn motion along its
+        /// axis: 0 = none at all, 50 and above = all of it. Above 50 the
+        /// slider only frees the spring along that axis.</summary>
+        internal static float DirectionShare(float slider)
+        {
+            return Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(slider / 50f));
+        }
+
+        /// <summary>The power a ceiling goes on by past its limit (PastLimit):
+        /// the square root - a strength that asks for four times the limit
+        /// gets twice the limit.</summary>
+        internal static float PastLimitPow = 0.5f;
+
+        /// <summary>A ceiling the strength asks for (asked) against the limit
+        /// it is tuned to (top): as asked up to the limit, and past it the
+        /// limit times the power PastLimitPow of how far past. It grows with
+        /// every percent of the strength, each adding less than the one
+        /// before, and stands still nowhere.</summary>
+        internal static float PastLimit(float asked, float top)
+        {
+            if (asked <= top) return asked;
+            if (top <= 0f) return top;
+            return top * Mathf.Pow(asked / top, PastLimitPow);
+        }
+
+        /// <summary>The flesh round a joint - the knee, the elbow, the hip's
+        /// and the shoulder's - whose hard limit is the anatomy at every
+        /// strength (BellyThighPhysicsController.ZoneCeiling).</summary>
+        internal static bool JointFlesh(int g)
+        {
+            switch ((JiggleGroup)g)
+            {
+                case JiggleGroup.Knee:
+                case JiggleGroup.Elbow:
+                case JiggleGroup.Hips:
+                case JiggleGroup.Shoulder:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>The power a joint's swing ceilings go on by with a
+        /// strength above 100 % (JointPast). A joint is the skeleton, not
+        /// flesh: at the square root the flesh's ceilings take, a leg's root
+        /// would swing 1.4 times as far at 200 %, the knee carried
+        /// centimetres aside, and the leg would read as out of its
+        /// socket.</summary>
+        internal static float JointPastPow = 0.15f;
+
+        /// <summary>How much wider a joint's swing ceilings stand at a
+        /// strength (gain, 1 = 100 %): 1 up to 100 %, then the power
+        /// JointPastPow of it - every percent adds, a little.</summary>
+        internal static float JointPast(float gain)
+        {
+            return gain > 1f ? Mathf.Pow(gain, JointPastPow) : 1f;
+        }
+
+        /// <summary>Drawn offset size m under the ceiling: as it is up to
+        /// ReachShare of it, then rounded off towards it, never cut
+        /// flat.</summary>
+        internal static float SoftCeiling(float m, float ceiling)
+        {
+            float knee = ReachShare * ceiling;
+            if (m <= knee) return m;
+            float room = ceiling - knee;
+            return knee + room * (float)Math.Tanh((m - knee) / room);
+        }
+
+        private static void Axis(ref float x, ref float u, float omega, ref ZoneDyn z, float rebound,
             float limit, float drive, float shift, float dt)
         {
-            float sigma = z.Sigma;
-            // Rebound amount: the swing BACK towards rest is damped more (less
-            // than 1) or less (more than 1). Damping never goes below 40% of the
-            // base, so energy is always taken out - this cannot run away.
-            if (x * u < 0f)
-                sigma *= rebound < 1f ? 1f + 3f * (1f - rebound) : Mathf.Max(0.4f, 1f - 0.6f * (rebound - 1f));
-            // Large-motion damping grows with the square of the excursion.
-            if (z.LargeDamp > 0f)
-            {
-                float r = x / limit;
-                sigma += z.LargeDamp * omega * 0.5f * r * r;
-            }
-            float zeta = Mathf.Clamp(sigma / Mathf.Max(1e-4f, omega), 0.01f, 4f);
+            if (dt <= 0f) return;
             // A static shift (pose gravity) is a constant load omega^2 * shift.
             float load = drive + omega * omega * shift;
-            Oscillate(ref x, ref u, omega, zeta, load, dt);
+            // The damping depends on the state - swinging back or out, how far
+            // out - so it is read again at every substep the spring takes (a
+            // quarter radian of its swing or less): the same swing at any
+            // frame rate. Read once a frame, a 30 fps frame would keep the
+            // damping of a swing's start for a tenth of a 3 Hz swing.
+            int n = Math.Max(1, Math.Min(64, (int)Math.Ceiling(dt * omega * 4f)));
+            float h = dt / n;
+            float back = rebound < 1f ? 1f + 3f * (1f - rebound) : Mathf.Max(0.4f, 1f - 0.6f * (rebound - 1f));
+            for (int i = 0; i < n; i++)
+            {
+                float sigma = z.Sigma;
+                // Rebound amount: the swing BACK towards rest is damped more (less
+                // than 1) or less (more than 1). Damping never goes below 40% of the
+                // base, so energy is always taken out - this cannot run away.
+                if (x * u < 0f) sigma *= back;
+                // Large-motion damping grows with the square of the excursion.
+                if (z.LargeDamp > 0f)
+                {
+                    float r = x / limit;
+                    sigma += z.LargeDamp * omega * 0.5f * r * r;
+                }
+                float zeta = Mathf.Clamp(sigma / Mathf.Max(1e-4f, omega), 0.01f, 4f);
+                Oscillate(ref x, ref u, omega, zeta, load, h);
+            }
         }
 
         /// <summary>x'' + 2 zeta w x' + w^2 x = a, implicit trapezoid with
@@ -1359,7 +1712,7 @@ internal static SbGroupSettings Profile(int g, int level)
         /// never on the state.
         /// </summary>
         internal static Vector3 Shape(ref ZoneDyn z, BellyThighPhysicsController.JiggleBone jb, Vector3 offsetWorld,
-            Transform charRoot, Vector3 meanX, bool haveMean)
+            Quaternion rot, Vector3 meanX, bool haveMean)
         {
             if (!haveMean) return offsetWorld;
             float blend = z.Rigid ? 1f : z.Coherence;
@@ -1371,7 +1724,6 @@ internal static SbGroupSettings Profile(int g, int level)
                 blend = Mathf.Max(blend, z.TipRound * w);
             }
             if (blend <= 0f) return offsetWorld;
-            Quaternion rot = charRoot != null ? charRoot.rotation : Quaternion.identity;
             Vector3 mean = rot * meanX;
             return Vector3.Lerp(offsetWorld, mean, Mathf.Clamp01(blend));
         }

@@ -20,6 +20,10 @@ internal sealed class SbSurfaceBody
 
 	internal int[] Main = new int[0];
 
+	/// <summary>Per vertex: its index in the body mesh (the drawn vertex it
+	/// is), for the frame's deformation.</summary>
+	internal int[] Src = new int[0];
+
 	internal float[] Bw = new float[0];
 
 	internal float[] Hand = new float[0];

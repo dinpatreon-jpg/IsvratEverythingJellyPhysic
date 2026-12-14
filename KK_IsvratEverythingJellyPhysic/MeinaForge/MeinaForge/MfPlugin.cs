@@ -12,10 +12,9 @@ using UnityEngine;
 namespace MeinaForge;
 
 /// <summary>
-/// IsvratEverythingJellyPhysic: MeinaForge (window, SoftBody mesh physics for
-/// breast / butt / thighs, contact, MFNative) and EverythingJelly (27 bone zones)
-/// in one plugin. In Studio everything lives in the MeinaForge window - the
-/// SoftBody tab and the Jelly tab. Outside Studio (main game) only the Jelly
+/// IsvratEverythingJellyPhysic: MeinaForge (window, SoftBody mesh physics,
+/// contact) and EverythingJelly (27 bone zones) in one plugin. In Studio
+/// everything lives in the plugin's window. Outside Studio (main game) only the Jelly
 /// engine runs, with its classic Ctrl+J window, exactly like EverythingJelly.
 ///
 /// Data ids:
@@ -33,13 +32,12 @@ public sealed class MfPlugin : BaseUnityPlugin
 	public const string Guid = "isvrat.kk.isvrateverythingjellyphysic";
 
 	/// <summary>The GUID a copy of this plugin may still carry: two copies
-	/// under different GUIDs would both load and drive the same skeleton.
-	/// Its config file is moved to this plugin's (CarryOverConfig).</summary>
+	/// under different GUIDs would both load and drive the same skeleton.</summary>
 	private const string LegacyGuid = "maksim.kk.isvrateverythingjellyphysic";
 
 	public const string PluginName = "IsvratEverythingJellyPhysic";
 
-	public const string Version = "1.0";
+	public const string Version = "2.0.0";
 
 	/// <summary>The name everywhere in the GUI. PluginName stays
 	/// bare: it is also a config section name.</summary>
@@ -47,11 +45,6 @@ public sealed class MfPlugin : BaseUnityPlugin
 
 	/// <summary>The bone zones' own config file.</summary>
 	private const string JellyCfg = "isvrat.kk.bellythighphysics.cfg";
-
-	/// <summary>The bone zones' config under the legacy data id (also
-	/// EverythingJelly's): moved to JellyCfg while that does not exist, so the
-	/// zone defaults tuned there carry straight over.</summary>
-	private const string LegacyJellyCfg = BellyThighPhysicsPlugin.LegacyDataId + ".cfg";
 
 	internal static MfPlugin Instance;
 
@@ -66,29 +59,6 @@ public sealed class MfPlugin : BaseUnityPlugin
 	/// <summary>True once SoftBody itself was booted (not blocked by an old
 	/// SoftBody DLL).</summary>
 	internal static bool SoftBodyRunning;
-
-	private static BepInEx.Configuration.ConfigEntry<bool> _meshOnByDefault;
-
-	/// <summary>Characters without SoftBody data start with the mesh on for
-	/// breasts / butt / thighs (see SbChara.MeshOnByDefault).</summary>
-	internal static bool MeshOnByDefault
-	{
-		get
-		{
-			if (_meshOnByDefault != null)
-			{
-				return _meshOnByDefault.Value;
-			}
-			return true;
-		}
-		set
-		{
-			if (_meshOnByDefault != null)
-			{
-				_meshOnByDefault.Value = value;
-			}
-		}
-	}
 
 	/// <summary>Set when the stand-alone MeinaForge is installed as well.</summary>
 	internal static string ForgeConflict;
@@ -105,15 +75,7 @@ public sealed class MfPlugin : BaseUnityPlugin
 			InStudio = string.Equals(Paths.ProcessName, "CharaStudio", StringComparison.OrdinalIgnoreCase);
 			FindConflicts();
 			_notice = ConflictNotice();
-			// Settings carried over before anything is bound here: binding
-			// creates this plugin's config file, and the carry-over never
-			// writes over one that exists.
-			string carried = (ForgeConflict == null) ? CarryOverConfig(Config) : null;
 			MfLog.Bind(Config);
-			if (carried != null)
-			{
-				Log.LogInfo(carried);
-			}
 			if (ForgeConflict != null)
 			{
 				Log.LogMessage("[IsvratJelly] A stand-alone mesh physics plugin is installed too (" + ForgeConflict + ") - remove it. Until then only the bone zones run, in the classic window");
@@ -138,15 +100,16 @@ public sealed class MfPlugin : BaseUnityPlugin
 			{
 				try
 				{
-					MoveConfigFile(LegacyJellyCfg, JellyCfg);
 					ConfigFile config = new ConfigFile(Path.Combine(Paths.ConfigPath, JellyCfg), saveOnInit: true);
 					BellyThighPhysicsPlugin.Boot(gameObject, config, Log, !ForgeRunning);
+					RetireKeys(config, RetiredJellyKeys);
 				}
 				catch (Exception ex2)
 				{
 					Log.LogError("[IsvratJelly] Exception starting Jelly: " + ex2);
 				}
 			}
+			RetireKeys(Config, RetiredKeys);
 			Log.LogInfo("[IsvratJelly] Setup complete (" + PluginName + " v" + Version + ", " + (ForgeRunning ? "Studio window" : "classic window") + ")");
 		}
 		catch (Exception ex3)
@@ -155,91 +118,103 @@ public sealed class MfPlugin : BaseUnityPlugin
 		}
 	}
 
-	private const string LegacySoftBodyCfg = "hs2.hs2studio.softbody.cfg";
+	/// <summary>Settings this plugin no longer has, by "section|key", in
+	/// this plugin's .cfg (RetiredKeys) and in the bone engine's
+	/// (RetiredJellyKeys).</summary>
+	private static readonly string[] RetiredKeys = new string[]
+	{
+		"SoftBody - General|Enabled",
+		"SoftBody - Contact|BreastDentDepth", "SoftBody - Contact|BreastMovesAlong", "SoftBody - Contact|BreastSettlesAfterPassing",
+		"SoftBody - Contact|LowerSteepSides", "SoftBody - Contact|BoneHoldsUpTo", "SoftBody - Contact|BoneFastestBodyMps", "SoftBody - Contact|NativeKernels",
+		"SoftBody - Diagnostics|DiagnosticLog",
+		"SoftBody - Meta|TuningVersion",
+		"SoftBody - Physics|ClothFollowDistanceM", "SoftBody - Physics|MeshContactSelf", "SoftBody - Physics|UnitsPerMeter",
+		"SoftBody - Physics|FixedDeltaTimeOverride", "SoftBody - Physics|ShellEnvelopeStart", "SoftBody - Physics|TangentUpdateInterval",
+		"UI|StrengthMax", "UI|WindowX", "UI|WindowY", "UI|WindowWidth", "UI|WindowHeight", "UI|InlineHelp", "UI|LastMode", "UI|PinShortcut", "UI|Language",
+		PluginName + "|Mesh SoftBody on by default"
+	};
 
-	private const string ForgeCfg = "meinaforge.cfg";
+	private static readonly string[] RetiredJellyKeys = new string[]
+	{
+		"Advanced|Anchor self-heal", "Advanced|Limits baseline", "Advanced|Limits reset", "Advanced|Re-apply before render",
+		"General|Master default restored", "General|Diagnostic logging", "General|Affect males",
+		PluginName + "|SoftBody takes over breast, butt and thighs"
+	};
 
 	/// <summary>
-	/// Carries settings over while this plugin has no config file at all (an
-	/// existing file is never written over, whatever is in it): the file under
-	/// LegacyGuid is moved to this plugin's name; failing that, the settings of
-	/// the stand-alone MeinaForge (meinaforge.cfg is the same layout) or the
-	/// SoftBody plugin are copied - those files are only read. Returns the line
-	/// for the log (null: nothing carried).
+	/// Takes settings this plugin no longer has out of a .cfg file. BepInEx
+	/// keeps a key no plugin binds in the file for good; each given key that
+	/// is in the file and not bound by a live setting is bound, removed, and
+	/// the file saved once.
 	/// </summary>
-	private static string CarryOverConfig(ConfigFile config)
+	private static void RetireKeys(ConfigFile file, string[] keys)
 	{
-		string configFilePath = config.ConfigFilePath;
+		if (file == null || keys == null)
+		{
+			return;
+		}
 		try
 		{
-			if (File.Exists(configFilePath))
+			if (!File.Exists(file.ConfigFilePath))
 			{
-				return null;
+				return;
 			}
-			string own = Path.Combine(Paths.ConfigPath, LegacyGuid + ".cfg");
-			if (File.Exists(own))
+			HashSet<string> present = new HashSet<string>();
+			string section = null;
+			foreach (string raw in File.ReadAllLines(file.ConfigFilePath))
 			{
-				File.Move(own, configFilePath);
-				config.Reload();
-				return "[IsvratJelly] Settings file renamed to " + Path.GetFileName(configFilePath);
-			}
-			string forge = Path.Combine(Paths.ConfigPath, ForgeCfg);
-			string legacy = Path.Combine(Paths.ConfigPath, LegacySoftBodyCfg);
-			string text;
-			string from;
-			if (File.Exists(forge))
-			{
-				text = File.ReadAllText(forge);
-				from = ForgeCfg;
-			}
-			else if (File.Exists(legacy))
-			{
-				text = MfConfigMigration.Transform(File.ReadAllText(legacy), 46f);
-				from = LegacySoftBodyCfg;
-			}
-			else
-			{
-				return null;
-			}
-			using (FileStream stream = new FileStream(configFilePath, FileMode.CreateNew, FileAccess.Write))
-			{
-				using (StreamWriter writer = new StreamWriter(stream))
+				string t = raw.Trim();
+				if (t.StartsWith("[") && t.EndsWith("]"))
 				{
-					writer.Write(text);
+					section = t.Substring(1, t.Length - 2);
+				}
+				else if (section != null && t.Length > 0 && t[0] != '#')
+				{
+					int eq = t.IndexOf('=');
+					if (eq > 0)
+					{
+						present.Add(section + "|" + t.Substring(0, eq).Trim());
+					}
 				}
 			}
-			config.Reload();
-			return "[IsvratJelly] Carried over the settings of " + from + " (that file is left as it is)";
-		}
-		catch (Exception ex)
-		{
-			return "[IsvratJelly] Could not carry over old settings (starting with defaults): " + ex.GetType().Name;
-		}
-	}
-
-	/// <summary>Renames a config file to the name this plugin uses, while no
-	/// file of that name exists. Nothing else is touched.</summary>
-	private static void MoveConfigFile(string from, string to)
-	{
-		try
-		{
-			string src = Path.Combine(Paths.ConfigPath, from);
-			string dst = Path.Combine(Paths.ConfigPath, to);
-			if (!File.Exists(dst) && File.Exists(src))
+			List<string> gone = new List<string>();
+			bool saveOnSet = file.SaveOnConfigSet;
+			file.SaveOnConfigSet = false;
+			try
 			{
-				File.Move(src, dst);
-				Log.LogInfo("[IsvratJelly] Settings file renamed to " + to);
+				foreach (string k in keys)
+				{
+					int bar = k.IndexOf('|');
+					if (bar <= 0 || !present.Contains(k))
+					{
+						continue;
+					}
+					ConfigDefinition def = new ConfigDefinition(k.Substring(0, bar), k.Substring(bar + 1));
+					if (file.ContainsKey(def))
+					{
+						continue;
+					}
+					file.Bind(def, "", new ConfigDescription("Not used."));
+					if (file.Remove(def))
+					{
+						gone.Add(k.Replace("|", ": "));
+					}
+				}
+			}
+			finally
+			{
+				file.SaveOnConfigSet = saveOnSet;
+			}
+			if (gone.Count > 0)
+			{
+				file.Save();
+				Log.LogInfo("[IsvratJelly] Settings this version no longer has, taken out of " + Path.GetFileName(file.ConfigFilePath) + ": " + string.Join(", ", gone.ToArray()));
 			}
 		}
 		catch (Exception ex)
 		{
-			Log.LogWarning("[IsvratJelly] Could not rename a settings file (" + ex.GetType().Name + ") - the bone zones start with defaults");
+			Log.LogInfo("[IsvratJelly] Old settings left in " + Path.GetFileName(file.ConfigFilePath) + ": " + ex.Message);
 		}
-	}
-
-	internal static void BindMeshDefault(ConfigFile config)
-	{
-		_meshOnByDefault = config.Bind(PluginName, "Mesh SoftBody on by default", true, "Characters that carry no SoftBody data start with the mesh physics ON for breasts, butt, thighs, calves and arms. Saved data always wins.");
 	}
 
 	private static void FindConflicts()
@@ -272,7 +247,7 @@ public sealed class MfPlugin : BaseUnityPlugin
 				}
 				else if (string.Equals(fileName, "KK_MeinaJelly.dll", StringComparison.OrdinalIgnoreCase))
 				{
-					// The same plugin under its old name: both copies would
+					// This plugin under another file name: both copies would
 					// drive the same bones and meshes.
 					ForgeConflict = fileName;
 					JellyConflict = fileName;
@@ -373,7 +348,6 @@ internal static class ForgeHost
 	[MethodImpl(MethodImplOptions.NoInlining)]
 	internal static void Boot(MfPlugin plugin)
 	{
-		MfPlugin.BindMeshDefault(plugin.Config);
 		MfInputBlocker.Init();
 		MfShell.Init(plugin);
 		string text = FindLegacySoftBodyDll();
@@ -386,6 +360,13 @@ internal static class ForgeHost
 			SbMain.Boot(plugin.gameObject, plugin.Config, MfPlugin.Log);
 			MfPlugin.SoftBodyRunning = true;
 		}
+	}
+
+	/// <summary>A text field has the keyboard: shortcuts wait.</summary>
+	[MethodImpl(MethodImplOptions.NoInlining)]
+	internal static bool TypingInField()
+	{
+		return MfShell.TypingInField();
 	}
 
 	[MethodImpl(MethodImplOptions.NoInlining)]
@@ -442,7 +423,6 @@ internal static class ForgeHost
 	{
 		Dictionary<string, object> dictionary = new Dictionary<string, object>();
 		dictionary["mc"] = HS2Studio.SoftBody.SbMain.MeshContact;
-		dictionary["ms"] = HS2Studio.SoftBody.SbMain.MeshContactSelf;
 		dictionary["sk"] = HS2Studio.SoftBody.SbMain.SkirtFollow;
 		dictionary["ac"] = HS2Studio.SoftBody.SbMain.AccessoryFollow;
 		if (HS2Studio.SoftBody.SbMain.CfgClothReachM != null)
@@ -454,6 +434,56 @@ internal static class ForgeHost
 			dictionary["ct"] = HS2Studio.SoftBody.SbMain.CfgContactThickMm.Value;
 			dictionary["cd"] = HS2Studio.SoftBody.SbMain.CfgContactDeepCm.Value;
 			dictionary["cg"] = HS2Studio.SoftBody.SbMain.CfgContactGiveWay.Value;
+		}
+		if (HS2Studio.SoftBody.SbMain.CfgBend != null)
+		{
+			dictionary["cs"] = HS2Studio.SoftBody.SbMain.CfgContactStartMm.Value;
+			dictionary["cb"] = HS2Studio.SoftBody.SbMain.CfgBend.Value;
+			dictionary["cbr"] = HS2Studio.SoftBody.SbMain.CfgBendReachCm.Value;
+			dictionary["cbb"] = HS2Studio.SoftBody.SbMain.CfgBendBulge.Value;
+			dictionary["cbw"] = HS2Studio.SoftBody.SbMain.CfgBendBounce.Value;
+			dictionary["cbs"] = HS2Studio.SoftBody.SbMain.CfgBendSpringHz.Value;
+			dictionary["cbg"] = HS2Studio.SoftBody.SbMain.CfgBoneGuard.Value;
+		}
+		if (HS2Studio.SoftBody.SbMain.CfgDentWidth != null)
+		{
+			dictionary["cdw"] = HS2Studio.SoftBody.SbMain.CfgDentWidth.Value;
+			dictionary["css"] = HS2Studio.SoftBody.SbMain.CfgSideSlipMm.Value;
+			dictionary["cdf"] = HS2Studio.SoftBody.SbMain.CfgDeepFollow.Value;
+			dictionary["cmm"] = HS2Studio.SoftBody.SbMain.CfgMoveMax.Value;
+			dictionary["crg"] = HS2Studio.SoftBody.SbMain.CfgRootGive.Value;
+			dictionary["csw"] = HS2Studio.SoftBody.SbMain.CfgSwingCalm.Value;
+		}
+		if (HS2Studio.SoftBody.SbMain.CfgThrownMm != null)
+		{
+			dictionary["cku"] = HS2Studio.SoftBody.SbMain.CfgKeepsUpMm.Value;
+			dictionary["cth"] = HS2Studio.SoftBody.SbMain.CfgThrownMm.Value;
+			if (HS2Studio.SoftBody.SbMain.CfgFlattens != null)
+			{
+				dictionary["cdk"] = HS2Studio.SoftBody.SbMain.CfgDentsFirstMm.Value;
+				dictionary["cfl"] = HS2Studio.SoftBody.SbMain.CfgFlattens.Value;
+			}
+		}
+		if (HS2Studio.SoftBody.SbMain.CfgLowerPass != null)
+		{
+			dictionary["lfr"] = HS2Studio.SoftBody.SbMain.CfgLowerReachCm.Value;
+			dictionary["lbk"] = HS2Studio.SoftBody.SbMain.CfgLowerBendRate.Value;
+			dictionary["lbh"] = HS2Studio.SoftBody.SbMain.CfgLowerHoldS.Value;
+			dictionary["lsb"] = HS2Studio.SoftBody.SbMain.CfgLowerBackCm.Value;
+			dictionary["lgi"] = HS2Studio.SoftBody.SbMain.CfgLowerGuardIn.Value;
+			dictionary["lga"] = HS2Studio.SoftBody.SbMain.CfgLowerGuardSide.Value;
+			dictionary["lpt"] = HS2Studio.SoftBody.SbMain.CfgLowerPass.Value;
+			if (HS2Studio.SoftBody.SbMain.CfgLowerSwingZeta != null)
+			{
+				dictionary["lsh"] = HS2Studio.SoftBody.SbMain.CfgLowerSwingHz.Value;
+				dictionary["lsz"] = HS2Studio.SoftBody.SbMain.CfgLowerSwingZeta.Value;
+			}
+		}
+		if (HS2Studio.SoftBody.SbMain.CfgBoneCarry != null)
+		{
+			dictionary["blg"] = HS2Studio.SoftBody.SbMain.CfgBoneLetGoS.Value;
+			dictionary["bku"] = HS2Studio.SoftBody.SbMain.CfgBoneKeepsUp.Value;
+			dictionary["bcs"] = HS2Studio.SoftBody.SbMain.CfgBoneCarry.Value;
 		}
 		if (KK_BellyThighPhysics.BellyThighPhysicsPlugin.BoneContact != null)
 		{
@@ -474,13 +504,41 @@ internal static class ForgeHost
 		return new List<ConfigEntryBase>
 		{
 			HS2Studio.SoftBody.SbMain.CfgMeshContact,
-			HS2Studio.SoftBody.SbMain.CfgMeshContactSelf,
 			HS2Studio.SoftBody.SbMain.CfgSkirtFollow,
 			HS2Studio.SoftBody.SbMain.CfgAccessoryFollow,
 			HS2Studio.SoftBody.SbMain.CfgClothReachM,
 			HS2Studio.SoftBody.SbMain.CfgContactThickMm,
 			HS2Studio.SoftBody.SbMain.CfgContactDeepCm,
 			HS2Studio.SoftBody.SbMain.CfgContactGiveWay,
+			HS2Studio.SoftBody.SbMain.CfgContactStartMm,
+			HS2Studio.SoftBody.SbMain.CfgBend,
+			HS2Studio.SoftBody.SbMain.CfgBendReachCm,
+			HS2Studio.SoftBody.SbMain.CfgBendBulge,
+			HS2Studio.SoftBody.SbMain.CfgBendBounce,
+			HS2Studio.SoftBody.SbMain.CfgBendSpringHz,
+			HS2Studio.SoftBody.SbMain.CfgBoneGuard,
+			HS2Studio.SoftBody.SbMain.CfgDentWidth,
+			HS2Studio.SoftBody.SbMain.CfgSideSlipMm,
+			HS2Studio.SoftBody.SbMain.CfgDeepFollow,
+			HS2Studio.SoftBody.SbMain.CfgMoveMax,
+			HS2Studio.SoftBody.SbMain.CfgRootGive,
+			HS2Studio.SoftBody.SbMain.CfgSwingCalm,
+			HS2Studio.SoftBody.SbMain.CfgKeepsUpMm,
+			HS2Studio.SoftBody.SbMain.CfgThrownMm,
+			HS2Studio.SoftBody.SbMain.CfgDentsFirstMm,
+			HS2Studio.SoftBody.SbMain.CfgFlattens,
+			HS2Studio.SoftBody.SbMain.CfgLowerReachCm,
+			HS2Studio.SoftBody.SbMain.CfgLowerBendRate,
+			HS2Studio.SoftBody.SbMain.CfgLowerHoldS,
+			HS2Studio.SoftBody.SbMain.CfgLowerBackCm,
+			HS2Studio.SoftBody.SbMain.CfgLowerGuardIn,
+			HS2Studio.SoftBody.SbMain.CfgLowerGuardSide,
+			HS2Studio.SoftBody.SbMain.CfgLowerPass,
+			HS2Studio.SoftBody.SbMain.CfgLowerSwingHz,
+			HS2Studio.SoftBody.SbMain.CfgLowerSwingZeta,
+			HS2Studio.SoftBody.SbMain.CfgBoneLetGoS,
+			HS2Studio.SoftBody.SbMain.CfgBoneKeepsUp,
+			HS2Studio.SoftBody.SbMain.CfgBoneCarry,
 			KK_BellyThighPhysics.BellyThighPhysicsPlugin.BoneContact,
 			KK_BellyThighPhysics.BellyThighPhysicsPlugin.SwingIkJoints,
 		};
@@ -494,7 +552,6 @@ internal static class ForgeHost
 			return;
 		}
 		SetBool(d, "mc", HS2Studio.SoftBody.SbMain.CfgMeshContact);
-		SetBool(d, "ms", HS2Studio.SoftBody.SbMain.CfgMeshContactSelf);
 		SetBool(d, "sk", HS2Studio.SoftBody.SbMain.CfgSkirtFollow);
 		SetBool(d, "ac", HS2Studio.SoftBody.SbMain.CfgAccessoryFollow);
 		SetBool(d, "bc", KK_BellyThighPhysics.BellyThighPhysicsPlugin.BoneContact);
@@ -503,6 +560,35 @@ internal static class ForgeHost
 		SetFloat(d, "ct", HS2Studio.SoftBody.SbMain.CfgContactThickMm);
 		SetFloat(d, "cd", HS2Studio.SoftBody.SbMain.CfgContactDeepCm);
 		SetFloat(d, "cg", HS2Studio.SoftBody.SbMain.CfgContactGiveWay);
+		SetFloat(d, "cs", HS2Studio.SoftBody.SbMain.CfgContactStartMm);
+		SetFloat(d, "cb", HS2Studio.SoftBody.SbMain.CfgBend);
+		SetFloat(d, "cbr", HS2Studio.SoftBody.SbMain.CfgBendReachCm);
+		SetFloat(d, "cbb", HS2Studio.SoftBody.SbMain.CfgBendBulge);
+		SetFloat(d, "cbw", HS2Studio.SoftBody.SbMain.CfgBendBounce);
+		SetFloat(d, "cbs", HS2Studio.SoftBody.SbMain.CfgBendSpringHz);
+		SetFloat(d, "cbg", HS2Studio.SoftBody.SbMain.CfgBoneGuard);
+		SetFloat(d, "cdw", HS2Studio.SoftBody.SbMain.CfgDentWidth);
+		SetFloat(d, "css", HS2Studio.SoftBody.SbMain.CfgSideSlipMm);
+		SetFloat(d, "cdf", HS2Studio.SoftBody.SbMain.CfgDeepFollow);
+		SetFloat(d, "cmm", HS2Studio.SoftBody.SbMain.CfgMoveMax);
+		SetFloat(d, "crg", HS2Studio.SoftBody.SbMain.CfgRootGive);
+		SetFloat(d, "csw", HS2Studio.SoftBody.SbMain.CfgSwingCalm);
+		SetFloat(d, "cku", HS2Studio.SoftBody.SbMain.CfgKeepsUpMm);
+		SetFloat(d, "cth", HS2Studio.SoftBody.SbMain.CfgThrownMm);
+		SetFloat(d, "cdk", HS2Studio.SoftBody.SbMain.CfgDentsFirstMm);
+		SetFloat(d, "cfl", HS2Studio.SoftBody.SbMain.CfgFlattens);
+		SetFloat(d, "lfr", HS2Studio.SoftBody.SbMain.CfgLowerReachCm);
+		SetFloat(d, "lbk", HS2Studio.SoftBody.SbMain.CfgLowerBendRate);
+		SetFloat(d, "lbh", HS2Studio.SoftBody.SbMain.CfgLowerHoldS);
+		SetFloat(d, "lsb", HS2Studio.SoftBody.SbMain.CfgLowerBackCm);
+		SetFloat(d, "lgi", HS2Studio.SoftBody.SbMain.CfgLowerGuardIn);
+		SetFloat(d, "lga", HS2Studio.SoftBody.SbMain.CfgLowerGuardSide);
+		SetFloat(d, "lpt", HS2Studio.SoftBody.SbMain.CfgLowerPass);
+		SetFloat(d, "lsh", HS2Studio.SoftBody.SbMain.CfgLowerSwingHz);
+		SetFloat(d, "lsz", HS2Studio.SoftBody.SbMain.CfgLowerSwingZeta);
+		SetFloat(d, "blg", HS2Studio.SoftBody.SbMain.CfgBoneLetGoS);
+		SetFloat(d, "bku", HS2Studio.SoftBody.SbMain.CfgBoneKeepsUp);
+		SetFloat(d, "bcs", HS2Studio.SoftBody.SbMain.CfgBoneCarry);
 	}
 
 	private static void SetFloat(System.Collections.IDictionary d, string key, BepInEx.Configuration.ConfigEntry<float> entry)
@@ -543,7 +629,7 @@ internal static class ForgeHost
 		}
 	}
 
-	/// <summary>Opens / closes the window on the Jelly tab (Ctrl+J).</summary>
+	/// <summary>Opens / closes the plugin's window (Ctrl+J).</summary>
 	[MethodImpl(MethodImplOptions.NoInlining)]
 	internal static void ToggleJellyTab()
 	{

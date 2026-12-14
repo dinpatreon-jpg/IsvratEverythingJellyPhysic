@@ -29,7 +29,7 @@ internal static class SbSoft
 			return false;
 		}
 		Mesh sharedMesh = smr.sharedMesh;
-		if (!sharedMesh.isReadable)
+		if (!MfUnity.Readable(sharedMesh))
 		{
 			return false;
 		}
@@ -39,7 +39,7 @@ internal static class SbSoft
 		}
 		Transform[] bones = smr.bones;
 		BoneWeight[] boneWeights = sharedMesh.boneWeights;
-		Vector3[] vertices = sharedMesh.vertices;
+		Vector3[] vertices = MfUnity.Vertices(sharedMesh);
 		if (bones == null || boneWeights == null || vertices == null || boneWeights.Length != vertices.Length)
 		{
 			SbMain.Log.LogInfo("[SoftBody] " + smr.name + " original mesh capture failed (data mismatch)");
@@ -61,16 +61,16 @@ internal static class SbSoft
 		}
 		int generation = (flag ? (value2.Generation + 1) : 0);
 		string text = ((!flag) ? "first capture" : (flag3 ? "sharedMesh instance is a different one (a third party replaced it)" : "vertex count change/generation change"));
-		Vector3[] normals = sharedMesh.normals;
+		Vector3[] normals = MfUnity.Normals(sharedMesh);
 		bool flag4 = normals != null && normals.Length == vertices.Length;
-		Vector4[] tangents = sharedMesh.tangents;
+		Vector4[] tangents = MfUnity.Tangents(sharedMesh);
 		bool flag5 = tangents != null && tangents.Length == vertices.Length;
-		Vector2[] uv = sharedMesh.uv;
+		Vector2[] uv = MfUnity.Uv(sharedMesh);
 		bool flag6 = uv != null && uv.Length == vertices.Length;
 		List<int> list = new List<int>(Mathf.Max(64, 3 * sharedMesh.vertexCount));
 		for (int i = 0; i < sharedMesh.subMeshCount; i++)
 		{
-			int[] triangles = sharedMesh.GetTriangles(i);
+			int[] triangles = MfUnity.Triangles(sharedMesh, i);
 			if (triangles != null)
 			{
 				list.AddRange(triangles);
@@ -224,6 +224,52 @@ internal static class SbSoft
 		return value;
 	}
 
+	/// <summary>Per renderer: the vertices this plugin last laid on its mesh
+	/// (the applier's own buffer, mesh space, the mesh's vertex count) - the
+	/// body as drawn, for the contact surfaces of the other characters
+	/// (SbContactSurfaceRig.Capture). Cleared when the mesh goes back to
+	/// its own vertices.</summary>
+	private static readonly Dictionary<SkinnedMeshRenderer, Vector3[]> lastApplied = new Dictionary<SkinnedMeshRenderer, Vector3[]>();
+
+	internal static Vector3[] LastApplied(SkinnedMeshRenderer smr)
+	{
+		return (smr != null && lastApplied.TryGetValue(smr, out var v)) ? v : null;
+	}
+
+	/// <summary>The copy of what was just uploaded (SbSkin.RememberUpload):
+	/// the job that writes the next frame's vertices may already be running
+	/// while another character's contact reads these (SbContactSurfaceRig).</summary>
+	internal static void NoteUploaded(SkinnedMeshRenderer smr, Vector3[] copy)
+	{
+		if (smr != null && copy != null)
+		{
+			NoteApplied(smr, copy);
+		}
+	}
+
+	private static void NoteApplied(SkinnedMeshRenderer smr, Vector3[] vertices)
+	{
+		if (lastApplied.Count > 64 && !lastApplied.ContainsKey(smr))
+		{
+			List<SkinnedMeshRenderer> gone = null;
+			foreach (SkinnedMeshRenderer k in lastApplied.Keys)
+			{
+				if (k == null)
+				{
+					(gone ?? (gone = new List<SkinnedMeshRenderer>())).Add(k);
+				}
+			}
+			if (gone != null)
+			{
+				foreach (SkinnedMeshRenderer k2 in gone)
+				{
+					lastApplied.Remove(k2);
+				}
+			}
+		}
+		lastApplied[smr] = vertices;
+	}
+
 	internal static SbOriginalMeshData GetOriginal(SkinnedMeshRenderer smr)
 	{
 		if (smr == null)
@@ -234,7 +280,10 @@ internal static class SbSoft
 		return value;
 	}
 
-	internal static bool CheckTopologyChanged(SkinnedMeshRenderer smr)
+	/// <summary>Whether the renderer's mesh is no longer the one built on.
+	/// body: the character's body, which takes a third party's copy of its
+	/// working mesh with blend shapes added as it is (TakeShapeCopy).</summary>
+	internal static bool CheckTopologyChanged(SkinnedMeshRenderer smr, bool body = false)
 	{
 		if (smr == null || smr.sharedMesh == null)
 		{
@@ -242,6 +291,13 @@ internal static class SbSoft
 		}
 		if (!_originals.TryGetValue(smr, out var value))
 		{
+			return false;
+		}
+		// Studio Soft Body's copy: its mesh, never taken over or written
+		// (SbStudioSoftBody); the character it has stands paused.
+		if (SbStudioSoftBody.IsTheirs(smr.sharedMesh))
+		{
+			LastTopologyChangeReason = "(left alone: Studio Soft Body holds it)";
 			return false;
 		}
 		int vertexCount = smr.sharedMesh.vertexCount;
@@ -256,6 +312,10 @@ internal static class SbSoft
 			return false;
 		}
 		if (!flag && !flag2)
+		{
+			return false;
+		}
+		if (body && !flag && TakeShapeCopy(smr, value))
 		{
 			return false;
 		}
@@ -284,7 +344,7 @@ internal static class SbSoft
 				if (unscaledTime - orCreateOwnership.LastForeignSuppressLogTime > 10f)
 				{
 					orCreateOwnership.LastForeignSuppressLogTime = unscaledTime;
-					SbMain.Log.LogInfo("[SoftBody] " + smr.name + " sharedMesh instance swap detections, window=" + 10f.ToString("F0") + "s, count>" + 3 + "x exceeded (count=" + orCreateOwnership.ForeignCountInWindow + "). Stopped rebuilding, switching to ForceInPlace (keep the current build + write directly to the current mesh)(known limitation: when MeshDeformer etc. fully writes the same mesh every frame,the conflict is not solved in 1a = each overwrites the other's deformation)");
+					SbMain.Log.LogInfo("[SoftBody] " + smr.name + " sharedMesh instance swap detections, window=" + 10f.ToString("F0") + "s, count>" + 3 + "x exceeded (count=" + orCreateOwnership.ForeignCountInWindow + "). Stopped rebuilding, switching to ForceInPlace (keep the current build + write directly to the current mesh)(known limitation: when MeshDeformer etc. fully writes the same mesh every frame, each overwrites the other's deformation)");
 				}
 				LastTopologyChangeReason = "(no generation change due to the rate limit)";
 				return false;
@@ -298,6 +358,404 @@ internal static class SbSoft
 		ResetCachesForNewGeneration(smr);
 		SbMain.Log.LogInfo("[SoftBody] " + smr.name + " generation change detected (" + text + "). Reset immediately (old-generation data is not applied to the new mesh)");
 		return true;
+	}
+
+	/// <summary>A third party put a copy of our working mesh on the body with
+	/// its own blend shapes added - Pregnancy+ makes its belly so: a copy
+	/// of the renderer's mesh, a blend shape on it, the shape's weight. The
+	/// copy is the same body (the same vertices outside what this plugin
+	/// moves, the same triangles, bone weights and bind poses), so it
+	/// becomes the original, our deformation taken out of it, and the
+	/// working copy is made from it again: its blend shapes stay drawn and
+	/// the physics keeps running; the soft parts are built again on the new
+	/// shape once it holds still (SbChara.PollBodyShapes, Reblend).
+	/// Anything else is another body: false, built anew.</summary>
+	private static bool TakeShapeCopy(SkinnedMeshRenderer smr, SbOriginalMeshData orig)
+	{
+		if (!_ownership.TryGetValue(smr, out var own) || own == null || own.OwnCopy == null || own.ForceInPlace || own.AdoptedForeignMesh != null || own.RefinedN0 > 0)
+		{
+			return false;
+		}
+		Mesh copy = smr.sharedMesh;
+		Mesh ours = own.OwnCopy;
+		Vector3[] baseVertices = orig.BaseVertices;
+		int n = (baseVertices != null) ? baseVertices.Length : 0;
+		if (copy == null || copy == ours || !MfUnity.Readable(copy) || n == 0 || copy.vertexCount != n || ours.vertexCount != n || copy.subMeshCount != ours.subMeshCount)
+		{
+			return false;
+		}
+		try
+		{
+			if (ThirdPartyEdited(copy, orig) || TriHash(copy) != TriHash(ours))
+			{
+				return false;
+			}
+			bool[] moved = new bool[n];
+			SbSkinApplier applier = SbSkin.GetApplier(smr);
+			int[] affected = (applier != null && applier.AffectedVertList != null && applier.AffectedVertList.Length != 0) ? applier.AffectedVertList : own.AffectedVerts;
+			if (affected != null)
+			{
+				foreach (int v in affected)
+				{
+					if (v >= 0 && v < n)
+					{
+						moved[v] = true;
+					}
+				}
+			}
+			Vector3[] vertices = MfUnity.Vertices(copy);
+			for (int i = 0; i < n; i++)
+			{
+				if (!moved[i] && !Same(vertices[i], baseVertices[i]))
+				{
+					return false;
+				}
+			}
+			ScrubOwnDeformation(smr, orig);
+			string name = ours.name;
+			own.OwnCopy = null;
+			UnityEngine.Object.Destroy(ours);
+			orig.SharedOriginalRef = copy;
+			own.OwnCopy = UnityEngine.Object.Instantiate(copy);
+			own.OwnCopy.name = name;
+			own.OwnCopy.MarkDynamic();
+			smr.sharedMesh = own.OwnCopy;
+			own.ShapesTaken++;
+			own.ShapesDirty = true;
+			MfNodesFollow.MeshSwapped(smr);
+			SbRenderSync.SyncForBody(smr);
+			SbMain.Log.LogInfo("[SoftBody] " + smr.name + " a third party added blend shapes to the body's mesh (" + copy.blendShapeCount + " now): taken as the original, the physics keeps running");
+			return true;
+		}
+		catch (Exception ex)
+		{
+			SbMain.Log.LogInfo("[SoftBody] " + smr.name + " taking a third party's copy of the body's mesh failed (" + ex.Message + "): built anew");
+			return false;
+		}
+	}
+
+	/// <summary>How many times a third party's copy of the body's mesh was
+	/// taken (TakeShapeCopy) and whether the physics' shape is still to be
+	/// blended anew from it.</summary>
+	internal static int ShapesStamp(SkinnedMeshRenderer smr)
+	{
+		return (smr != null && _ownership.TryGetValue(smr, out var own) && own != null) ? own.ShapesTaken : 0;
+	}
+
+	internal static bool ShapesDirty(SkinnedMeshRenderer smr)
+	{
+		return smr != null && _ownership.TryGetValue(smr, out var own) && own != null && own.ShapesDirty;
+	}
+
+	/// <summary>A garment whose shape another plugin changed where the
+	/// physics moves it (UseSource): true once, when the change held still
+	/// from one check to the next - it is bound again then.</summary>
+	internal static bool TakeSettledEdit(SkinnedMeshRenderer smr)
+	{
+		if (smr == null || !_ownership.TryGetValue(smr, out var own) || own == null || !own.ShapesDirty)
+		{
+			return false;
+		}
+		if (own.EditSeen != own.ShapesTaken)
+		{
+			own.EditSeen = own.ShapesTaken;
+			return false;
+		}
+		own.ShapesDirty = false;
+		return true;
+	}
+
+	/// <summary>The mesh this plugin's working copy on the renderer is made
+	/// from, while the renderer draws that copy; null otherwise. A plugin
+	/// that reshapes the mesh (FootShape) reads the shape shown from it
+	/// (IsvratJelly.SharedMesh).</summary>
+	internal static Mesh SourceOf(SkinnedMeshRenderer smr)
+	{
+		if (smr == null || !_originals.TryGetValue(smr, out var orig) || orig == null || orig.SharedOriginalRef == null)
+		{
+			return null;
+		}
+		if (!_ownership.TryGetValue(smr, out var own) || own == null || own.OwnCopy == null || smr.sharedMesh != own.OwnCopy)
+		{
+			return null;
+		}
+		return orig.SharedOriginalRef;
+	}
+
+	/// <summary>
+	/// Another plugin hands over the mesh the renderer is to show
+	/// (FootShape: its reshaped copy of the body - the same vertices,
+	/// triangles and bone weights, other positions). While the renderer
+	/// draws this plugin's working copy, the copy is made from that mesh
+	/// from now on: the positions, normals, tangents and UVs that differ
+	/// go into the original data, the buffers written every frame and the
+	/// working copy itself, so the change is drawn at once and stays under
+	/// the physics. Called again with the same mesh after its owner wrote
+	/// it. A vertex the physics moves itself has the soft parts built again
+	/// once the shape holds still. False when the working copy is not what
+	/// the renderer draws, or the mesh is another body: its owner shows the
+	/// mesh itself then. The data this plugin keeps of the mesh it was
+	/// built on is brought up to date even so, for when it draws again.
+	/// </summary>
+	internal static bool UseSource(SkinnedMeshRenderer smr, Mesh source)
+	{
+		if (smr == null || source == null || !MfUnity.Readable(source) || !_originals.TryGetValue(smr, out var orig) || orig == null || orig.BaseVertices == null)
+		{
+			return false;
+		}
+		_ownership.TryGetValue(smr, out var own);
+		bool drawn = own != null && own.OwnCopy != null && smr.sharedMesh == own.OwnCopy;
+		bool same = source == orig.SharedOriginalRef;
+		if ((!drawn && !same) || source.vertexCount != orig.BaseVertices.Length)
+		{
+			return false;
+		}
+		try
+		{
+			if (!same && (SbStudioSoftBody.IsTheirs(source) || !SameBody(source, orig)))
+			{
+				return false;
+			}
+			TakeSourceShape(smr, orig, own, drawn ? own.OwnCopy : null, source);
+		}
+		catch (Exception ex)
+		{
+			SbMain.Log.LogInfo("[SoftBody] " + smr.name + " another plugin's shape of the mesh not taken (" + ex.GetType().Name + ": " + ex.Message + ")");
+			return false;
+		}
+		if (!same)
+		{
+			orig.SharedOriginalRef = source;
+			SbMain.Log.LogInfo("[SoftBody] " + smr.name + " another plugin reshaped the mesh this plugin draws (" + source.name + "): the working copy is made from it, the physics keeps running");
+		}
+		return drawn;
+	}
+
+	/// <summary>The same body: bone weights, bind poses and triangles as
+	/// the mesh this plugin was built on.</summary>
+	private static bool SameBody(Mesh m, SbOriginalMeshData orig)
+	{
+		if (orig.Triangles == null || ThirdPartyEdited(m, orig))
+		{
+			return false;
+		}
+		List<int> tris = new List<int>(orig.Triangles.Length);
+		for (int i = 0; i < m.subMeshCount; i++)
+		{
+			int[] t = MfUnity.Triangles(m, i);
+			if (t != null)
+			{
+				tris.AddRange(t);
+			}
+		}
+		return tris.Count == orig.Triangles.Length && TriSetHash(tris.ToArray()) == TriSetHash(orig.Triangles);
+	}
+
+	private static void TakeSourceShape(SkinnedMeshRenderer smr, SbOriginalMeshData orig, SbMeshOwnership own, Mesh copy, Mesh source)
+	{
+		Vector3[] bv = orig.BaseVertices;
+		int n = bv.Length;
+		Vector3[] sv = MfUnity.Vertices(source);
+		if (sv == null || sv.Length != n)
+		{
+			return;
+		}
+		Vector3[] sn = null;
+		if (orig.HasNormals && orig.Normals != null && orig.Normals.Length == n)
+		{
+			sn = MfUnity.Normals(source);
+			if (sn == null || sn.Length != n)
+			{
+				sn = null;
+			}
+		}
+		Vector4[] st = null;
+		if (orig.HasTangents && orig.Tangents != null && orig.Tangents.Length == n)
+		{
+			st = MfUnity.Tangents(source);
+			if (st == null || st.Length != n)
+			{
+				st = null;
+			}
+		}
+		Vector2[] su = null;
+		if (orig.HasUv && orig.Uv != null && orig.Uv.Length == n)
+		{
+			su = MfUnity.Uv(source);
+			if (su == null || su.Length != n)
+			{
+				su = null;
+			}
+		}
+		List<int> moved = new List<int>();
+		bool uvMoved = false;
+		for (int i = 0; i < n; i++)
+		{
+			if (!Same(sv[i], bv[i]) || (sn != null && !Same(sn[i], orig.Normals[i])) || (st != null && !Same(st[i], orig.Tangents[i])))
+			{
+				moved.Add(i);
+			}
+			if (su != null && (su[i].x != orig.Uv[i].x || su[i].y != orig.Uv[i].y))
+			{
+				uvMoved = true;
+			}
+		}
+		if (moved.Count == 0 && !uvMoved)
+		{
+			return;
+		}
+		// The physics' jobs read these arrays across frames.
+		SbSkin.JoinPipelinedJobs();
+		SbSkinApplier ap = SbSkin.GetApplier(smr);
+		bool apOk = ap != null && ap.WorkVerts != null && ap.WorkVerts.Length == n;
+		bool[] physics = null;
+		int[] affected = (ap != null && ap.AffectedVertList != null && ap.AffectedVertList.Length != 0) ? ap.AffectedVertList : own?.AffectedVerts;
+		if (affected != null)
+		{
+			physics = new bool[n];
+			foreach (int v in affected)
+			{
+				if (v >= 0 && v < n)
+				{
+					physics[v] = true;
+				}
+			}
+		}
+		bool one = (object)orig.Vertices == bv;
+		bool rebuild = false;
+		foreach (int i in moved)
+		{
+			// orig.Vertices carries the blend shapes as drawn on top of the
+			// base; that part stays.
+			if (!one)
+			{
+				orig.Vertices[i] = sv[i] + (orig.Vertices[i] - bv[i]);
+			}
+			bv[i] = sv[i];
+			if (sn != null)
+			{
+				orig.Normals[i] = sn[i];
+			}
+			if (st != null)
+			{
+				orig.Tangents[i] = st[i];
+			}
+			if (apOk)
+			{
+				ap.WorkVerts[i] = sv[i];
+				if (sn != null && ap.WorkNormals != null && ap.WorkNormals.Length == n)
+				{
+					ap.WorkNormals[i] = sn[i];
+				}
+				if (st != null && ap.WorkTangents != null && ap.WorkTangents.Length == n)
+				{
+					ap.WorkTangents[i] = st[i];
+				}
+			}
+			if (physics != null && physics[i])
+			{
+				rebuild = true;
+			}
+		}
+		if (uvMoved)
+		{
+			Array.Copy(su, orig.Uv, n);
+		}
+		if (apOk)
+		{
+			ap.ForceFullWrite = true;
+		}
+		if (copy != null && MfUnity.Readable(copy) && copy.vertexCount >= n)
+		{
+			// The working copy shows the change now; a vertex the physics
+			// moves keeps what it shows until the soft parts are built again.
+			Vector3[] cv = MfUnity.Vertices(copy);
+			Vector3[] cn = (sn != null) ? MfUnity.Normals(copy) : null;
+			Vector4[] ct = (st != null) ? MfUnity.Tangents(copy) : null;
+			bool nOk = cn != null && cn.Length == cv.Length;
+			bool tOk = ct != null && ct.Length == cv.Length;
+			foreach (int i in moved)
+			{
+				if (physics != null && physics[i])
+				{
+					continue;
+				}
+				cv[i] = sv[i];
+				if (nOk)
+				{
+					cn[i] = sn[i];
+				}
+				if (tOk)
+				{
+					ct[i] = st[i];
+				}
+			}
+			MfUnity.SetVertices(copy, cv, fast: false);
+			if (nOk)
+			{
+				MfUnity.SetNormals(copy, cn, fast: false);
+			}
+			if (tOk)
+			{
+				MfUnity.SetTangents(copy, ct, fast: false);
+			}
+			if (uvMoved)
+			{
+				Vector2[] cu = MfUnity.Uv(copy);
+				if (cu != null && cu.Length == cv.Length)
+				{
+					Array.Copy(su, cu, n);
+					MfUnity.SetUv(copy, cu);
+				}
+			}
+			MfUnity.SetBounds(copy, cv);
+		}
+		if (rebuild && own != null)
+		{
+			own.ShapesDirty = true;
+			own.ShapesTaken++;
+		}
+		SbMain.LogDetail("[SoftBody] " + smr.name + " another plugin's shape of the mesh taken: " + moved.Count + " vertices" + (uvMoved ? ", UVs" : "") + (rebuild ? " - some the physics moves: its soft parts are built again once the shape holds still" : ""));
+	}
+
+	/// <summary>The physics' shape of the body (orig.Vertices) with the
+	/// blend shapes as the renderer draws them now: a build is made on the
+	/// body as it looks. Pregnancy+'s belly is a blend shape whose weight is
+	/// its size; built on another weight the soft belly would be the flat
+	/// one under a big drawn belly (or the other way round). Main thread,
+	/// while the character is being built.</summary>
+	internal static void Reblend(SkinnedMeshRenderer smr, SbOriginalMeshData orig)
+	{
+		Mesh mesh = (orig != null) ? orig.SharedOriginalRef : null;
+		if (smr == null || mesh == null || !MfUnity.Readable(mesh) || orig.BaseVertices == null || mesh.vertexCount != orig.BaseVertices.Length)
+		{
+			return;
+		}
+		bool dirty = false;
+		if (_ownership.TryGetValue(smr, out var own) && own != null)
+		{
+			dirty = own.ShapesDirty;
+			own.ShapesDirty = false;
+		}
+		int n = mesh.blendShapeCount;
+		float[] had = orig.BlendWeights;
+		if (n == 0 && had == null)
+		{
+			return;
+		}
+		bool same = !dirty && had != null && had.Length == n;
+		for (int i = 0; same && i < n; i++)
+		{
+			same = smr.GetBlendShapeWeight(i) == had[i];
+		}
+		if (same)
+		{
+			return;
+		}
+		Vector3[] blended = BlendedVertices(smr, mesh, orig.BaseVertices, out var nonZeroBlendShapes, out var weights);
+		orig.Vertices = ((nonZeroBlendShapes > 0) ? blended : orig.BaseVertices);
+		orig.BlendWeights = weights;
+		SbMain.LogDetail("[SoftBody] " + smr.name + " the body's blend shapes as drawn now (" + nonZeroBlendShapes + " of " + n + " on) are the shape the physics is built on");
 	}
 
 	private static void ResetCachesForNewGeneration(SkinnedMeshRenderer smr)
@@ -423,7 +881,7 @@ internal static class SbSoft
 			return;
 		}
 		Mesh sharedMesh = smr.sharedMesh;
-		if (sharedMesh == null || sharedMesh == value.OwnCopy || sharedMesh == orig.SharedOriginalRef || !sharedMesh.isReadable)
+		if (sharedMesh == null || sharedMesh == value.OwnCopy || sharedMesh == orig.SharedOriginalRef || !MfUnity.Readable(sharedMesh) || SbStudioSoftBody.IsTheirs(sharedMesh))
 		{
 			return;
 		}
@@ -432,8 +890,8 @@ internal static class SbSoft
 		{
 			return;
 		}
-		Vector3[] vertices = sharedMesh.vertices;
-		Vector3[] vertices2 = value.OwnCopy.vertices;
+		Vector3[] vertices = MfUnity.Vertices(sharedMesh);
+		Vector3[] vertices2 = MfUnity.Vertices(value.OwnCopy);
 		Vector3[] baseVertices = orig.BaseVertices;
 		int num2 = 0;
 		int num3 = 0;
@@ -525,8 +983,8 @@ internal static class SbSoft
 			MfUnity.SetVertices(sharedMesh, vertices, fast: false);
 			if (orig.HasNormals)
 			{
-				Vector3[] normals = sharedMesh.normals;
-				Vector3[] normals2 = value.OwnCopy.normals;
+				Vector3[] normals = MfUnity.Normals(sharedMesh);
+				Vector3[] normals2 = MfUnity.Normals(value.OwnCopy);
 				Vector3[] normals3 = orig.Normals;
 				if (normals != null && normals2 != null && normals.Length == num && normals2.Length == num)
 				{
@@ -563,8 +1021,8 @@ internal static class SbSoft
 			}
 			if (orig.HasTangents && orig.Tangents != null)
 			{
-				Vector4[] tangents = sharedMesh.tangents;
-				Vector4[] tangents2 = value.OwnCopy.tangents;
+				Vector4[] tangents = MfUnity.Tangents(sharedMesh);
+				Vector4[] tangents2 = MfUnity.Tangents(value.OwnCopy);
 				Vector4[] tangents3 = orig.Tangents;
 				if (tangents != null && tangents2 != null && tangents.Length == num && tangents2.Length == num)
 				{
@@ -681,11 +1139,15 @@ internal static class SbSoft
 	private static bool AdoptRefinedClone(SkinnedMeshRenderer smr, SbOriginalMeshData orig)
 	{
 		Mesh sharedMesh = smr.sharedMesh;
+		if (SbStudioSoftBody.IsTheirs(sharedMesh))
+		{
+			return false;
+		}
 		if (!_ownership.TryGetValue(smr, out var value) || value == null || value.RefinedN0 <= 0 || value.RefinedN0 != orig.Vertices.Length)
 		{
 			return false;
 		}
-		if (sharedMesh == null || sharedMesh == value.AdoptedForeignMesh || sharedMesh == value.OwnCopy || !sharedMesh.isReadable || value.RefinedRestV == null || sharedMesh.vertexCount != value.RefinedN0 + value.RefinedRestV.Length || sharedMesh.subMeshCount != value.RefinedSubs)
+		if (sharedMesh == null || sharedMesh == value.AdoptedForeignMesh || sharedMesh == value.OwnCopy || !MfUnity.Readable(sharedMesh) || value.RefinedRestV == null || sharedMesh.vertexCount != value.RefinedN0 + value.RefinedRestV.Length || sharedMesh.subMeshCount != value.RefinedSubs)
 		{
 			return false;
 		}
@@ -834,7 +1296,7 @@ internal static class SbSoft
 		ulong num2 = 0uL;
 		for (int i = 0; i < m.subMeshCount; i++)
 		{
-			int[] triangles = m.GetTriangles(i);
+			int[] triangles = MfUnity.Triangles(m, i);
 			num2 += (ulong)triangles.Length;
 			for (int j = 0; j + 2 < triangles.Length; j += 3)
 			{
@@ -918,11 +1380,11 @@ internal static class SbSoft
 		int num = ((orig.Vertices != null) ? orig.Vertices.Length : 0);
 		try
 		{
-			if (num <= 0 || m == null || !m.isReadable || m.vertexCount < num)
+			if (num <= 0 || m == null || !MfUnity.Readable(m) || m.vertexCount < num)
 			{
 				return;
 			}
-			Vector3[] vertices = m.vertices;
+			Vector3[] vertices = MfUnity.Vertices(m);
 			if (vertices == null || vertices.Length < num)
 			{
 				return;
@@ -931,7 +1393,7 @@ internal static class SbSoft
 			Array.Copy(vertices, array, num);
 			if (orig.HasNormals)
 			{
-				Vector3[] normals = m.normals;
+				Vector3[] normals = MfUnity.Normals(m);
 				if (normals == null || normals.Length < num)
 				{
 					return;
@@ -941,7 +1403,7 @@ internal static class SbSoft
 			}
 			if (orig.HasTangents)
 			{
-				Vector4[] tangents = m.tangents;
+				Vector4[] tangents = MfUnity.Tangents(m);
 				if (tangents == null || tangents.Length < num)
 				{
 					n = null;
@@ -988,10 +1450,12 @@ internal static class SbSoft
 			return false;
 		}
 		Vector3[] pre = vertices;
+		NoteApplied(smr, pre);
 		if (flag && !SbContactRefineMesh.Extend(smr, orig, ref vertices, ref normals, ref tangents))
 		{
 			return false;
 		}
+		long t0 = Stopwatch.GetTimestamp();
 		try
 		{
 			MfUnity.SetVertices(mesh, vertices);
@@ -1014,15 +1478,31 @@ internal static class SbSoft
 			SbMain.Log.LogInfo("[SoftBody] " + smr.name + " ApplyVerticesNormalsTangents: exception while applying (requesting a generation reset): " + ((_applySaid++ < 3) ? (ex?.ToString() + ApplyState(smr, mesh)) : ex.Message));
 			return false;
 		}
+		long t1 = Stopwatch.GetTimestamp();
 		SbAccessoryFollow.BodyWritten(smr, orig, vertices, normals);
 		MfNodesFollow.BodyWritten(smr, orig, pre, vertices);
+		long t2 = Stopwatch.GetTimestamp();
+		double toMs = 1000.0 / (double)Stopwatch.Frequency;
+		CostWriteMs += 0.05 * ((double)(t1 - t0) * toMs - CostWriteMs);
+		CostFollowMs += 0.05 * ((double)(t2 - t1) * toMs - CostFollowMs);
 		return true;
 	}
+
+	/// <summary>Body writes, moving averages, ms (debug cost line): the
+	/// Unity mesh write (vertices, normals, tangents, render sync) and the
+	/// accessory/node followers after it.</summary>
+	internal static double CostWriteMs;
+
+	internal static double CostFollowMs;
 
 	internal static void RestoreOriginal(SkinnedMeshRenderer smr)
 	{
 		try
 		{
+			if (smr != null)
+			{
+				lastApplied.Remove(smr);
+			}
 			RestoreOriginalInner(smr);
 			SbAccessoryFollow.Release(smr);
 			MfNodesFollow.Released(smr);
@@ -1042,16 +1522,25 @@ internal static class SbSoft
 		}
 		Mesh sharedMesh = smr.sharedMesh;
 		_ownership.TryGetValue(smr, out var value2);
-		if (!Destroying && sharedMesh != null && value2 != null && value2.RefinedN0 > 0 && sharedMesh != value2.AdoptedForeignMesh && sharedMesh != value2.OwnCopy && sharedMesh.vertexCount != value.Vertices.Length)
+		// Studio Soft Body's copy on the renderer: nothing is written into it
+		// and it stays; this plugin's own copy is kept for it (ReleaseOwnCopy).
+		bool theirs = SbStudioSoftBody.IsTheirs(sharedMesh);
+		if (!theirs && !Destroying && sharedMesh != null && value2 != null && value2.RefinedN0 > 0 && sharedMesh != value2.AdoptedForeignMesh && sharedMesh != value2.OwnCopy && sharedMesh.vertexCount != value.Vertices.Length)
 		{
 			AdoptRefinedClone(smr, value);
 		}
 		bool flag = value2?.ForceInPlace ?? false;
 		bool flag2 = value2 != null && value2.OwnCopy != null && sharedMesh == value2.OwnCopy;
+		// Whether there is anything to put back: the second restore of a
+		// renderer (the body is restored by its owner and by the sweep over
+		// every renderer) finds the original mesh already in place and says
+		// nothing.
+		bool hadOurs = flag2 || (value2 != null && (value2.ForceInPlace || value2.OwnCopy != null))
+			|| (sharedMesh != null && sharedMesh != value.SharedOriginalRef);
 		// Written back in place only into a mesh we may write: never the
 		// shared asset, never a mesh another renderer draws.
-		bool inPlaceOk = flag && sharedMesh != null && sharedMesh != value.SharedOriginalRef && !DrawnByOthers(smr, value2, sharedMesh, Time.unscaledTime);
-		if (sharedMesh != null && value2 != null && value2.RefinedN0 > 0 && sharedMesh == value2.AdoptedForeignMesh)
+		bool inPlaceOk = !theirs && flag && sharedMesh != null && sharedMesh != value.SharedOriginalRef && !DrawnByOthers(smr, value2, sharedMesh, Time.unscaledTime);
+		if (!theirs && sharedMesh != null && value2 != null && value2.RefinedN0 > 0 && sharedMesh == value2.AdoptedForeignMesh)
 		{
 			if (!Destroying)
 			{
@@ -1110,7 +1599,7 @@ internal static class SbSoft
 			}
 			ReleaseOwnCopy(smr, value2, text ?? "restore original");
 		}
-		SbMain.LogDetail("[SoftBody] " + smr.name + " restore to original (RestoreOriginal) done");
+		if (hadOurs) SbMain.LogDetail("[SoftBody] " + smr.name + " restore to original (RestoreOriginal) done");
 	}
 
 	private static void ReleaseOwnCopy(SkinnedMeshRenderer smr, SbMeshOwnership own, string reason)
@@ -1130,7 +1619,7 @@ internal static class SbSoft
 			}
 			SbMain.Log.LogInfo("[SoftBody] " + smr.name + " working copy is in use by the renderer, so it was not destroyed and was left as the renderer's mesh (" + reason + ")");
 		}
-		else
+		else if (!SbStudioSoftBody.Keep(smr, ownCopy, GetOriginal(smr)?.SharedOriginalRef))
 		{
 			UnityEngine.Object.Destroy(ownCopy);
 		}
